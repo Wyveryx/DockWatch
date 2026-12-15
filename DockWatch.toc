@@ -1,0 +1,32 @@
+## Interface: 16001
+## Title: DockWatch
+## Notes: Boat, zeppelin, and tram schedules, departure voices, map displays, and optional flight timers.
+## Author: Wyveryx
+## Version: 3.0.2
+## X-License: MIT
+## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
+## SavedVariables: DockWatchDB
+## OptionalDeps: HandyNotes, Leatrix_Maps, OpenMap, Quartz, LibSharedMedia-3.0, SharedMedia
+
+Locales.lua
+DockWatch.lua
+DockWatchPublicDiscovery.lua
+DockWatchPaths.lua
+DockWatchMeasurements.lua
+DockWatchVoices.lua
+DockWatchFlightData.lua
+DockWatchFlightPoints.lua
+DockWatchFlights.lua
+DockWatchAPIIdentity.lua
+DockWatchAPI.lua
+DockWatchView.lua
+DockWatchLDB.lua
+DockWatchAppearance.lua
+DockWatchMap.lua
+DockWatchMinimap.lua
+DockWatchDockAnnounce.lua
+DockWatchBugReport.lua
+DockWatchOptions.lua
+DockWatchPeerDiscovery.lua
+
+DockWatchGossip.lua
