@@ -20,6 +20,14 @@ ns.L = L
 local T = {}
 
 T.deDE = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "Schaltfläche „Problem melden“ anzeigen",
+  ["Ask for a description before opening a bug report"] = "Vor dem Fehlerbericht nach einer Beschreibung fragen",
+  ["What happened? (optional)"] = "Was ist passiert? (optional)",
+  ["Don't ask again"] = "Nicht erneut fragen",
+  ["Continue"] = "Weiter",
+  ["Description limited to 2,000 bytes."] = "Die Beschreibung ist auf 2.000 Bytes begrenzt.",
+  ["You can hide this button under %s."] = "Unter %s kannst du diese Schaltfläche ausblenden.",
   ["The small window that shows the next departure while you're near a dock."] = "Das kleine Fenster zeigt am Anleger die nächste Abfahrt.",
   ["The time shown under DockWatch's button on your minimap."] = "Die Zeit unter der DockWatch-Schaltfläche an der Minikarte.",
   ["The countdown that shows while you're on a flight path."] = "Der Countdown während eines Flugs auf einer Flugroute.",
@@ -487,6 +495,14 @@ T.deDE = { -- draft
 }
 
 T.frFR = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "Afficher le bouton « Signaler »",
+  ["Ask for a description before opening a bug report"] = "Demander une description avant d’ouvrir un rapport de bug",
+  ["What happened? (optional)"] = "Que s’est-il passé ? (facultatif)",
+  ["Don't ask again"] = "Ne plus demander",
+  ["Continue"] = "Continuer",
+  ["Description limited to 2,000 bytes."] = "La description est limitée à 2 000 octets.",
+  ["You can hide this button under %s."] = "Vous pouvez masquer ce bouton dans %s.",
   ["The small window that shows the next departure while you're near a dock."] = "La petite fenêtre affiche le prochain départ près d’un quai.",
   ["The time shown under DockWatch's button on your minimap."] = "Le temps affiché sous le bouton DockWatch de la minicarte.",
   ["The countdown that shows while you're on a flight path."] = "Le compte à rebours affiché pendant un trajet aérien.",
@@ -954,6 +970,14 @@ T.frFR = { -- draft
 }
 
 T.esES = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "Mostrar el botón «Informar»",
+  ["Ask for a description before opening a bug report"] = "Pedir una descripción antes de abrir un informe de error",
+  ["What happened? (optional)"] = "¿Qué ha pasado? (opcional)",
+  ["Don't ask again"] = "No volver a preguntar",
+  ["Continue"] = "Continuar",
+  ["Description limited to 2,000 bytes."] = "La descripción tiene un límite de 2000 bytes.",
+  ["You can hide this button under %s."] = "Puedes ocultar este botón en %s.",
   ["The small window that shows the next departure while you're near a dock."] = "La ventana pequeña muestra la próxima salida cerca de un muelle.",
   ["The time shown under DockWatch's button on your minimap."] = "El tiempo bajo el botón de DockWatch en el minimapa.",
   ["The countdown that shows while you're on a flight path."] = "La cuenta atrás que ves durante un trayecto de vuelo.",
@@ -1421,6 +1445,14 @@ T.esES = { -- draft
 }
 
 T.ptBR = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "Mostrar o botão «Relatar»",
+  ["Ask for a description before opening a bug report"] = "Pedir uma descrição antes de abrir um relatório de erro",
+  ["What happened? (optional)"] = "O que aconteceu? (opcional)",
+  ["Don't ask again"] = "Não perguntar novamente",
+  ["Continue"] = "Continuar",
+  ["Description limited to 2,000 bytes."] = "A descrição tem um limite de 2.000 bytes.",
+  ["You can hide this button under %s."] = "Você pode ocultar este botão em %s.",
   ["The small window that shows the next departure while you're near a dock."] = "A janela pequena mostra a próxima partida perto de um cais.",
   ["The time shown under DockWatch's button on your minimap."] = "O tempo abaixo do botão do DockWatch no minimapa.",
   ["The countdown that shows while you're on a flight path."] = "A contagem regressiva que aparece durante uma rota de voo.",
@@ -1888,6 +1920,14 @@ T.ptBR = { -- draft
 }
 
 T.itIT = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "Mostra il pulsante «Segnala»",
+  ["Ask for a description before opening a bug report"] = "Chiedi una descrizione prima di aprire una segnalazione",
+  ["What happened? (optional)"] = "Che cosa è successo? (facoltativo)",
+  ["Don't ask again"] = "Non chiedere più",
+  ["Continue"] = "Continua",
+  ["Description limited to 2,000 bytes."] = "La descrizione è limitata a 2.000 byte.",
+  ["You can hide this button under %s."] = "Puoi nascondere questo pulsante in %s.",
   ["The small window that shows the next departure while you're near a dock."] = "La finestrella mostra la prossima partenza quando sei vicino a un molo.",
   ["The time shown under DockWatch's button on your minimap."] = "Il tempo sotto il pulsante di DockWatch sulla minimappa.",
   ["The countdown that shows while you're on a flight path."] = "Il conto alla rovescia mostrato durante una rotta di volo.",
@@ -2355,6 +2395,14 @@ T.itIT = { -- draft
 }
 
 T.ruRU = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "Показывать кнопку «Сообщить»",
+  ["Ask for a description before opening a bug report"] = "Запрашивать описание перед открытием отчёта об ошибке",
+  ["What happened? (optional)"] = "Что произошло? (необязательно)",
+  ["Don't ask again"] = "Больше не спрашивать",
+  ["Continue"] = "Продолжить",
+  ["Description limited to 2,000 bytes."] = "Описание ограничено 2000 байтами.",
+  ["You can hide this button under %s."] = "Эту кнопку можно скрыть в разделе %s.",
   ["The small window that shows the next departure while you're near a dock."] = "Небольшое окно показывает ближайшее отправление у причала.",
   ["The time shown under DockWatch's button on your minimap."] = "Время под кнопкой DockWatch на мини-карте.",
   ["The countdown that shows while you're on a flight path."] = "Обратный отсчёт во время перелёта.",
@@ -2822,6 +2870,14 @@ T.ruRU = { -- draft
 }
 
 T.koKR = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "‘문제 신고’ 버튼 표시",
+  ["Ask for a description before opening a bug report"] = "버그 보고서를 열기 전에 설명 요청",
+  ["What happened? (optional)"] = "무슨 일이 있었나요? (선택 사항)",
+  ["Don't ask again"] = "다시 묻지 않기",
+  ["Continue"] = "계속",
+  ["Description limited to 2,000 bytes."] = "설명은 2,000바이트로 제한됩니다.",
+  ["You can hide this button under %s."] = "%s에서 이 버튼을 숨길 수 있습니다.",
   ["The small window that shows the next departure while you're near a dock."] = "선착장 근처에서 다음 출발을 보여 주는 작은 창입니다.",
   ["The time shown under DockWatch's button on your minimap."] = "미니맵의 DockWatch 버튼 아래에 표시되는 시간입니다.",
   ["The countdown that shows while you're on a flight path."] = "비행 경로를 이용할 때 표시되는 남은 시간입니다.",
@@ -3289,6 +3345,14 @@ T.koKR = { -- draft
 }
 
 T.zhCN = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "显示“报告问题”按钮",
+  ["Ask for a description before opening a bug report"] = "打开错误报告前询问问题描述",
+  ["What happened? (optional)"] = "发生了什么？（可选）",
+  ["Don't ask again"] = "不再询问",
+  ["Continue"] = "继续",
+  ["Description limited to 2,000 bytes."] = "描述最多可填写 2,000 字节。",
+  ["You can hide this button under %s."] = "你可以在%s中隐藏此按钮。",
   ["The small window that shows the next departure while you're near a dock."] = "在码头附近显示下次出发时间的小窗口。",
   ["The time shown under DockWatch's button on your minimap."] = "小地图上 DockWatch 按钮下方显示的时间。",
   ["The countdown that shows while you're on a flight path."] = "乘坐飞行路线时显示的倒计时。",
@@ -3756,6 +3820,14 @@ T.zhCN = { -- draft
 }
 
 T.zhTW = { -- draft
+  -- Draft translations for the report controls.
+  ["Show 'Report this' button"] = "顯示「回報問題」按鈕",
+  ["Ask for a description before opening a bug report"] = "開啟錯誤回報前詢問問題描述",
+  ["What happened? (optional)"] = "發生了什麼？（選填）",
+  ["Don't ask again"] = "不再詢問",
+  ["Continue"] = "繼續",
+  ["Description limited to 2,000 bytes."] = "描述最多可填寫 2,000 位元組。",
+  ["You can hide this button under %s."] = "你可以在%s中隱藏此按鈕。",
   ["The small window that shows the next departure while you're near a dock."] = "在碼頭附近顯示下次出發時間的小視窗。",
   ["The time shown under DockWatch's button on your minimap."] = "小地圖上 DockWatch 按鈕下方顯示的時間。",
   ["The countdown that shows while you're on a flight path."] = "搭乘飛行路線時顯示的倒數計時。",

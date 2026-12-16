@@ -2,7 +2,7 @@
 ## Title: DockWatch
 ## Notes: Boat, zeppelin, and tram schedules, departure voices, map displays, and optional flight timers.
 ## Author: Wyveryx
-## Version: 3.0.2
+## Version: 3.0.3
 ## X-License: MIT
 ## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
 ## SavedVariables: DockWatchDB

@@ -251,6 +251,7 @@ end
 local function saveSample(self, channel, slot, members)
   local sample = {members=members, at=self.Now(), slot=slot}
   samplesByChannel[channel] = sample
+  if self.RecordPublicRosterReady then self:RecordPublicRosterReady(channel, GetTime()) end
   self.discoveryRosterCache = sample
   rosterStatus(channel, #members > 0 and "roster readable" or "no eligible cached members", #members)
 end

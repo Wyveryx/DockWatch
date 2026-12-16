@@ -1,5 +1,15 @@
 # Changelog
 
+## 3.0.3 - 2026-12-16
+
+- Bug reports open with an optional “What happened?” box and a blinking cursor. Press Enter or click Continue to open the report, even if the box is empty. Shift+Enter adds a new line. Clicking X or pressing Escape opens the report without the description.
+- Choose “Don’t ask again” to open reports directly. Turn the prompt back on under Sharing & Support → Bug Report. Use `/dw report <text>` to include a description and skip the prompt.
+- To hide the floating timer’s “Report this” button, turn off “Show ‘Report this’ button” under Display → Floating window appearance. The window reclaims the space, and the button’s tooltip tells you where to find the setting.
+- When WoW refuses a sharing-channel join, DockWatch retries after 20 seconds, 40 seconds, 80 seconds, and 30 minutes. If the last attempt is refused, automatic retries for that channel stop until your next login. The retry schedule survives zoning and `/reload`. New weekly channels start fresh.
+- DockWatch skips player lists for greyed-out sharing channels and keeps those memberships in place. Sharing can still use a channel if WoW’s channel window confirms it’s active. Bursts of channel updates now run one membership check.
+- Bug reports are shorter in Diagnostics 7. They show how long channel joins took, when membership was lost, and counts of ordinary errors. They also show other addons’ channel changes close to a “too fast” warning (543).
+- Countdown details say whether a time uses your own observation or one that was saved or shared, was estimated from another stop, comes from the built-in schedule, or has no confirmed observation. Sharing reports now show when the last packet was accepted separately from the age of its departure, and count held observations that were later accepted.
+
 ## 3.0.2 - 2026-12-15
 
 - DockWatch checks sharing-channel player lists less often and waits briefly after a loading screen before resuming background sharing.

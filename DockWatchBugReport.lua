@@ -35,12 +35,13 @@ end
 local activity={window={},sharing={}}
 local gameErrors, whisperWarnings, lastAction = {}, {}, nil
 local recentTrace, traceStart = {}, 1
+local ordinaryCounts, externalCalls, restrictedCount = {}, 0, 0
 local rejectCounts, heldReports, heldOrder = {}, {}, {}
 local comparableWindow, contextWindow = 1, 2
 
-function DW:RecordSharingTrace(kind, detail, competing, whisper)
+function DW:RecordSharingTrace(kind, detail, competing, whisper, category)
   local now = GetTime()
-  local event = {at=now, label=kind, detail=detail, competing=competing, whisper=whisper}
+  local event = {at=now, label=kind, detail=detail, competing=competing, whisper=whisper, category=category}
   recentTrace[#recentTrace+1] = event
   while recentTrace[traceStart].at < now - contextWindow do traceStart = traceStart + 1 end
   if traceStart > 64 then
@@ -54,6 +55,29 @@ function DW:RecordSharingTrace(kind, detail, competing, whisper)
     warning.timeline[#warning.timeline+1] = event
   end
   return event
+end
+
+function DW:RecordExternalChannelCall(api, channel, target)
+  local owner = "external caller"
+  if debugstack then
+    local ok, stack = pcall(debugstack, 2, 12, 0)
+    if ok and not self.secret(stack) and type(stack) == "string" then
+      for path in stack:gsub("\\", "/"):gmatch("(Interface/[^%c%[%]\"']-%.lua)") do
+        if not path:find("/DockWatchPublicDiscovery.lua", 1, true) and not path:find("/DockWatchBugReport.lua", 1, true) then
+          owner = path:sub(1,120)
+          break
+        end
+      end
+    end
+  end
+  externalCalls = externalCalls + 1
+  self:RecordSharingTrace(api, owner .. " | " .. value(channel):sub(1,80)
+    .. (not self.secret(target) and target ~= nil and " > " .. value(target):sub(1,30) or ""), nil, nil, "external")
+end
+
+function DW:RecordChatRestricted()
+  restrictedCount = restrictedCount + 1
+  self:RecordSharingTrace("CHAT_MSG_RESTRICTED")
 end
 
 function DW:BeginReportAction(label, whisper)
@@ -154,9 +178,26 @@ function DW:RecordReportError(event, message, id)
     return
   end
   if self.secret(message) or type(message)~="string" or message=="" then return end
-  if event=="CHAT_MSG_SYSTEM" and message~=ERR_GENERIC_THROTTLE and message~=ERR_CHAT_THROTTLED
+  local function matches(global)
+    return not self.secret(global) and type(global) == "string" and message == global
+  end
+  local throttle = matches(ERR_GENERIC_THROTTLE) or matches(ERR_CHAT_THROTTLED)
+  if event=="CHAT_MSG_SYSTEM" and not throttle and not matches(ERR_CHAT_RESTRICTED_TRIAL)
     and message~="You're doing that too fast." and message~="You are sending messages too fast." then return end
-  gameErrors[#gameErrors+1]={at=GetTime(),event=event,id=number(id),message=value(message):sub(1,240),action=lastAction}
+  local code = number(id)
+  local errorName
+  if event == "UI_ERROR_MESSAGE" and not self.secret(id) and type(id) == "number" then
+    errorName = read(GetGameMessageInfo,id)
+  end
+  local known = not self.secret(errorName) and (errorName == "ERR_GENERIC_THROTTLE"
+    or errorName == "ERR_CHAT_THROTTLED" or errorName == "ERR_CHAT_RESTRICTED_TRIAL")
+  local detailed = event == "CHAT_MSG_SYSTEM" or known or throttle or matches(ERR_CHAT_RESTRICTED_TRIAL)
+  if not detailed then
+    ordinaryCounts[code] = (ordinaryCounts[code] or 0) + 1
+    self:RecordSharingTrace("UI error " .. code, value(message):sub(1,80), nil, nil, "ordinary")
+    return
+  end
+  gameErrors[#gameErrors+1]={at=GetTime(),event=event,id=code,message=value(message):sub(1,240),action=lastAction}
   if #gameErrors>24 then table.remove(gameErrors,1) end
 end
 
@@ -217,13 +258,17 @@ function DW:RememberBetaWindow(count,rows,mode,now)
     if dock then
       local clock=lane and self:TramTrack(r,lane) or r
       local info=self:DepartureInfo(clock,from,now)
-      local source=info.approximate and "approximate" or "current"
+      local source="No confirmed observation"
       if info.source=="built_in" then source="built-in estimate"
-      elseif info.ownConfirmed then source=source..", own observation"
-      elseif info.confirmedAt then source=source..", saved/shared observation" end
-      if info.source=="derived" then source=source.." | derived from another dock" end
+      elseif info.source=="derived" and info.confirmedAt then source="Estimated from an observation at another stop"
+      elseif info.source=="seen" and info.confirmedAt then
+        source=info.ownConfirmed and "Using own observation" or "Using saved/shared observation"
+        if info.approximate then source=source.." | approximate" end
+      end
       if row.nextT then source=source.." | departs in "..number(row.nextT-now).." s" end
-      if info.confirmedAt then source=source.." | observation age "..number(now-info.confirmedAt).." s" end
+      if info.confirmedAt and (info.source=="seen" or info.source=="derived") then
+        source=source.." | observation age "..number(now-info.confirmedAt).." s"
+      end
       details[#details+1]=source
     end
   end
@@ -283,14 +328,23 @@ local function shareLines(lines)
         .." | eligible "..number(eligible).." | requests "..number(attempts).." | "..value(request)
       local cooldown=DW.PublicRosterCooldown and DW:PublicRosterCooldown(channel)
       if cooldown then lines[#lines]=lines[#lines].." | next request in "..cooldown.." s" end
-      local result = DW:PublicJoinReport(channel)
-      if result then lines[#lines+1]="  Last join: "..result end
+      local joins, losses = DW:PublicChannelHistory(channel)
+      for _, join in ipairs(joins) do
+        lines[#lines+1]=("  Join %.2f | %s | API %s | notice %s +%s | active +%s | roster +%s | %s%s"):format(
+          join.at, join.trigger, value(join.result), join.notice or "-", number(join.noticeAt,"%.2f"),
+          number(join.active,"%.2f"), number(join.roster,"%.2f"), join.outcome or "pending",
+          (join.unreadable and " | unreadable seen" or "")..(join.worldChanged and " | world transition" or ""))
+      end
+      for _, loss in ipairs(losses) do lines[#lines+1]="  Loss "..loss end
       local snap = read(DW.ChannelSnapshot,DW,channel)
       if snap then
-        lines[#lines+1]="  Channel API: list slot "..(snap.listName and number(snap.listSlot) or "missing")
-          .." | disabled "..flag(snap.disabled)
-          .." | display slot "..(snap.displayName and number(snap.displaySlot) or "missing")
-          .." | display active "..flag(snap.active).." | resolved slot "..number(snap.resolvedSlot)
+        local ruleset
+        if not DW.secret(slot) and type(slot) == "number" and slot > 0 and C_ChatInfo then
+          ruleset = read(C_ChatInfo.GetChannelRuleset, slot)
+        end
+        lines[#lines+1]="  List "..number(snap.listSlot).." disabled "..flag(snap.disabled)
+          .." | display "..number(snap.displaySlot).." active "..flag(snap.active)
+          .." | resolved "..number(snap.resolvedSlot).." | ruleset "..number(ruleset)
       end
       local selection = DW.PublicRosterSelection and DW:PublicRosterSelection(channel)
       if selection then lines[#lines+1]="  Roster selection: "..selection end
@@ -299,8 +353,8 @@ local function shareLines(lines)
     end
     local trace = DW.PublicRosterSelectionTrace and DW:PublicRosterSelectionTrace()
     if trace and #trace > 0 then
-      lines[#lines+1]="Roster selections and reads this session (client clock, oldest first):"
-      for _, call in ipairs(trace) do lines[#lines+1]="  "..call end
+      lines[#lines+1]="Recent roster selections (last 4):"
+      for i=math.max(1,#trace-3),#trace do lines[#lines+1]="  "..trace[i] end
     end
   elseif DW.BetaRosterStatus then
     local roster,members,status=DW:BetaRosterStatus()
@@ -341,6 +395,7 @@ local function shareLines(lines)
     for _, attempt in ipairs(swaps) do
       lines[#lines+1]="  "..value(attempt.channel).." | slot "..number(attempt.from).." -> "..number(attempt.to)
         .." | observed slot "..number(attempt.observed).." | "..value(attempt.result)
+        .." | membership "..value(attempt.membership)
         .." | "..number(GetTime()-attempt.at,"%.1f").." s ago"
     end
   end
@@ -383,8 +438,9 @@ local function shareLines(lines)
     lines[#lines+1]="Peer test in progress: packets "..number(test.packets)
       .." | accepted "..number(test.accepted).." | snapshots "..number(test.snapshots or 0)
   end
-  if tonumber(s.lastAcceptedObservation) then
-    lines[#lines+1]="Last accepted observation age: "..number(DW.Now()-tonumber(s.lastAcceptedObservation)).." s"
+  if s.lastAcceptedPacketAt then
+    lines[#lines+1]="Last packet accepted: "..number(GetTime()-s.lastAcceptedPacketAt).." s ago"
+      .." | Departure in that packet: "..number(DW.Now()-s.lastAcceptedObservation).." s old"
   end
   if s.lastFailure then lines[#lines+1]="Last send failure: "..(errors[tonumber(s.lastFailure)] or "other API failure") end
 end
@@ -407,7 +463,7 @@ function DW:BuildBetaReport()
   local realm=value(read(GetRealmName))
   if realm=="" then realm="unavailable" end
   local lines={
-    "DockWatch "..value(self.VERSION).." | "..ADDON.." | diagnostics 6",
+    "DockWatch "..value(self.VERSION).." | "..ADDON.." | diagnostics 7",
     "WoW "..value(version).." ("..value(build)..") | Interface "..number(interface),
     "Realm: "..realm.." | server timestamp: "..number(now),
     "Current location: "..location(),
@@ -449,18 +505,24 @@ function DW:BuildBetaReport()
   activityLines(lines,"sharing","Sharing activity")
   local function errorLine(entry)
     local action=entry.action
-    local context=action and (" | last DockWatch action: %s | %.2f s earlier | API result: %s")
-      :format(action.label,entry.at-action.at,action.result) or " | no DockWatch action recorded"
+    local context=action and math.abs(entry.at-action.at)<=2 and (" | last DockWatch action: %s | %.2f s earlier | API result: %s")
+      :format(action.label,entry.at-action.at,action.result) or ""
     return ("%.3f s | %s%s | %s%s"):format(entry.at,entry.event,
       entry.id~="unavailable" and " "..entry.id or "",entry.message,context)
   end
+  local ordinary = {}
+  for id,count in pairs(ordinaryCounts) do ordinary[#ordinary+1] = id.."="..count end
+  table.sort(ordinary)
+  if #ordinary>0 then lines[#lines+1]="Other UI errors by ID: "..table.concat(ordinary,", ") end
+  if restrictedCount>0 then lines[#lines+1]="CHAT_MSG_RESTRICTED count: "..restrictedCount end
   if #gameErrors>0 then
     lines[#lines+1]=""
-    lines[#lines+1]="Recent game errors and throttle notices (client clock, oldest first)"
+    lines[#lines+1]="Recent sharing and throttle errors (client clock)"
     for _,entry in ipairs(gameErrors) do lines[#lines+1]=errorLine(entry) end
   end
   lines[#lines+1]=""
   lines[#lines+1]=("All error 543 warnings this session: %d (client clock, oldest first)"):format(#whisperWarnings)
+  local shownExternal, externalCount = {}, 0
   for _,entry in ipairs(whisperWarnings) do
     lines[#lines+1]=errorLine(entry).." | in instance: "..entry.inside.." | instance type: "..entry.instanceType
       ..(entry.backedOff and (" | whisper backoff: %d s"):format(entry.interval) or " | whisper backoff: no")
@@ -468,11 +530,21 @@ function DW:BuildBetaReport()
     lines[#lines+1]=("  Load context | screen exit: %s s ago | entered world: %s s ago | loading: %s"):format(
       entry.screenAt and number(entry.at-entry.screenAt, "%.3f") or "unknown",
       entry.worldAt and number(entry.at-entry.worldAt, "%.3f") or "unknown", flag(entry.loading))
+    local ordinaryShown, uiCount = 0, 0
     for _, item in ipairs(entry.timeline) do
-      lines[#lines+1]=("  %+0.3f s | %s%s%s"):format(item.at-entry.at, item.label,
-        item.detail and " | "..item.detail or "", item.result and " | API result: "..item.result or "")
+      if item.label == "CHANNEL_UI_UPDATE" then uiCount = uiCount + 1
+      elseif item.category ~= "ordinary" or ordinaryShown < 2 then
+        if item.category == "ordinary" then ordinaryShown = ordinaryShown+1 end
+        if item.category == "external" and not shownExternal[item] then
+          shownExternal[item], externalCount = true, externalCount+1
+        end
+        lines[#lines+1]=("  %+0.3f s | %s%s%s"):format(item.at-entry.at, item.label,
+          item.detail and " | "..item.detail or "", item.result and " | API result: "..item.result or "")
+      end
     end
+    if uiCount>0 then lines[#lines+1]="  CHANNEL_UI_UPDATE events within 2 s: "..uiCount end
   end
+  if externalCalls>0 then lines[#lines+1]="Other channel calls outside 543 windows: "..(externalCalls-externalCount) end
   return table.concat(lines,"\n")
 end
 
@@ -578,12 +650,193 @@ local function createReportFrame()
   return frame
 end
 
-function DW:OpenBugReport()
-  local frame=createReportFrame()
-  frame.snapshot=reportTemplate()
+local descriptionPopup, descriptionDraft
+
+local function cleanDescription(text)
+  if DW.secret(text) or type(text) ~= "string" then return end
+  text = text:gsub("\r\n", "\n"):gsub("\r", "\n")
+  if #text <= 2000 then return text end
+  local last = 2000
+  local nextByte = text:byte(last+1)
+  while nextByte and nextByte >= 128 and nextByte < 192 do
+    last = last-1
+    nextByte = text:byte(last+1)
+  end
+  return text:sub(1,last), true
+end
+
+local function showReport(snapshot, description)
+  local frame = createReportFrame()
+  description = cleanDescription(description) or ""
+  frame.snapshot = snapshot:gsub("\nWhat happened%? %(optional%)\n\n", function()
+    return "\nWhat happened? (optional)\n" .. description .. "\n\n"
+  end, 1)
+  descriptionDraft = nil
   frame.edit:SetText(frame.snapshot)
   frame:Show()
   frame:Raise()
   frame.edit:SetFocus()
   frame.edit:HighlightText()
+end
+
+local function createDescriptionPopup()
+  if descriptionPopup then return descriptionPopup end
+  local frame = CreateFrame("Frame", "DockWatchReportDescription", UIParent, "BackdropTemplate")
+  frame:SetSize(420, 185)
+  frame:SetPoint("CENTER")
+  frame:SetFrameStrata("FULLSCREEN_DIALOG")
+  frame:EnableMouse(true)
+  frame:SetClampedToScreen(true)
+  frame:SetBackdrop({bgFile="Interface\\Tooltips\\UI-Tooltip-Background",
+    edgeFile="Interface\\Tooltips\\UI-Tooltip-Border", edgeSize=14, insets={left=4,right=4,top=4,bottom=4}})
+  frame:SetBackdropColor(0.06,0.05,0.04,0.98)
+  local title = frame:CreateFontString(nil,"OVERLAY","GameFontNormalLarge")
+  title:SetPoint("TOPLEFT",16,-14)
+  title:SetText(ns.L["What happened? (optional)"])
+  local close = CreateFrame("Button",nil,frame,"UIPanelCloseButton")
+  close:SetPoint("TOPRIGHT",-5,-5)
+
+  local scroll = CreateFrame("ScrollFrame",nil,frame,"UIPanelScrollFrameTemplate")
+  scroll:SetPoint("TOPLEFT",16,-42)
+  scroll:SetPoint("BOTTOMRIGHT",-35,61)
+  local edit = CreateFrame("EditBox",nil,scroll)
+  edit:SetMultiLine(true)
+  edit:SetAutoFocus(false)
+  edit:SetFontObject(ChatFontNormal)
+  edit:SetTextColor(1,1,1)
+  edit:SetWidth(369)
+  edit:SetHeight(58)
+  scroll:SetScrollChild(edit)
+  edit:SetPoint("TOPLEFT",scroll,"TOPLEFT",0,0)
+  edit:EnableMouse(true)
+  edit:SetTextInsets(3,3,3,3)
+
+  -- Use the edit box's real insertion position, with a visible marker even
+  -- when the client's native caret is missing or too thin at this UI scale.
+  local caret = edit:CreateTexture(nil,"OVERLAY",nil,7)
+  caret:SetColorTexture(1,1,1,1)
+  caret:SetSize(2,14)
+  caret:SetPoint("TOPLEFT",edit,"TOPLEFT",3,-3)
+  caret:Hide()
+  local elapsed, cursorTop, cursorHeight = 0, 3, 14
+  local followCursor, caretActive = false, false
+  local function positionCaret(self,x,y,height)
+    cursorTop, cursorHeight = math.max(3,-y), math.max(1,height)
+    caret:ClearAllPoints()
+    caret:SetPoint("TOPLEFT",self,"TOPLEFT",math.max(3,x),-cursorTop)
+    caret:SetHeight(cursorHeight)
+    followCursor = true
+  end
+  edit:SetScript("OnCursorChanged",function(self,x,y,_,height)
+    if DW.secret(x) or DW.secret(y) or DW.secret(height)
+      or type(x)~="number" or type(y)~="number" or type(height)~="number" then return end
+    positionCaret(self,x,y,height)
+  end)
+  local function showCaret()
+    if caretActive then return end
+    elapsed, followCursor, caretActive = 0, true, true
+    caret:Show()
+  end
+  local function hideCaret()
+    caretActive = false
+    caret:Hide()
+  end
+  edit:SetScript("OnEditFocusGained",showCaret)
+  edit:SetScript("OnEditFocusLost",hideCaret)
+  local function updateCaret(_,dt)
+    if not caretActive then return end
+    if followCursor then
+      local offset, viewport = scroll:GetVerticalScroll(), scroll:GetHeight()
+      local nextOffset = math.min(offset,cursorTop)
+      nextOffset = math.max(nextOffset,cursorTop+cursorHeight-viewport)
+      nextOffset = math.min(nextOffset,scroll:GetVerticalScrollRange())
+      if offset ~= nextOffset then scroll:SetVerticalScroll(nextOffset) end
+      followCursor = false
+    end
+    elapsed = (elapsed + dt) % 1
+    caret:SetShown(elapsed < 0.5)
+  end
+  frame:SetScript("OnShow",function(self)
+    showCaret()
+    self:SetScript("OnUpdate",updateCaret)
+  end)
+  local feedback = frame:CreateFontString(nil,"OVERLAY","GameFontHighlightSmall")
+  feedback:SetPoint("TOPLEFT",scroll,"BOTTOMLEFT",0,-6)
+
+  local dontAsk = CreateFrame("CheckButton",nil,frame,"UICheckButtonTemplate")
+  dontAsk:SetPoint("BOTTOMLEFT",12,10)
+  local label = frame:CreateFontString(nil,"OVERLAY","GameFontHighlight")
+  label:SetPoint("LEFT",dontAsk,"RIGHT",1,0)
+  label:SetText(ns.L["Don't ask again"])
+  local continue = CreateFrame("Button",nil,frame,"UIPanelButtonTemplate")
+  continue:SetSize(100,24)
+  continue:SetPoint("BOTTOMRIGHT",-16,13)
+  continue:SetText(ns.L["Continue"])
+  local function finish(skipDescription)
+    local snapshot = frame.reportSnapshot
+    if not snapshot then return end
+    local description = not skipDescription and (cleanDescription(read(edit.GetText,edit)) or descriptionDraft)
+    if dontAsk:GetChecked() then DW.db.askReportDescription = false end
+    frame:Hide()
+    showReport(snapshot, description or "")
+  end
+
+  edit:SetScript("OnTextChanged",function(self)
+    local raw = read(self.GetText,self)
+    local text, clipped = cleanDescription(raw)
+    if text == nil then return end
+    descriptionDraft = text
+    if text ~= raw then
+      self:SetText(text)
+      if clipped then feedback:SetText(ns.L["Description limited to 2,000 bytes."]) end
+    else
+      feedback:SetText("")
+    end
+    self:SetHeight(math.max(58,self:GetNumLines()*16+8))
+    scroll:UpdateScrollChildRect()
+    if text=="" then positionCaret(self,3,-3,14) end
+  end)
+  edit:SetScript("OnEnterPressed",function()
+    if IsShiftKeyDown and IsShiftKeyDown() then edit:Insert("\n") else finish() end
+  end)
+  edit:SetScript("OnEscapePressed",function() finish(true) end)
+  close:SetScript("OnClick",function() finish(true) end)
+  frame:SetScript("OnHide",function(self)
+    self:SetScript("OnUpdate",nil)
+    hideCaret()
+    frame.reportSnapshot = nil
+    edit:ClearFocus()
+  end)
+  continue:SetScript("OnClick",function() finish() end)
+  frame.edit, frame.dontAsk = edit, dontAsk
+  descriptionPopup = frame
+  frame:Hide()
+  return frame
+end
+
+function DW:OpenBugReport(_, supplied)
+  local description = cleanDescription(supplied)
+  if descriptionPopup and descriptionPopup:IsShown() then descriptionPopup:Hide() end
+  local snapshot = reportTemplate()
+  if description or self.db.askReportDescription == false then
+    showReport(snapshot, description)
+    return
+  end
+  if reportFrame then reportFrame:Hide() end
+  local frame = createDescriptionPopup()
+  frame.reportSnapshot = snapshot
+  frame.dontAsk:SetChecked(false)
+  local draft = cleanDescription(descriptionDraft) or ""
+  frame.edit:SetText(draft)
+  frame:Show()
+  frame:Raise()
+  frame.edit:SetCursorPosition(#draft)
+  frame.edit:SetFocus()
+  if C_Timer and C_Timer.After then
+    C_Timer.After(0,function()
+      if frame:IsShown() and frame.reportSnapshot == snapshot and not frame.edit:HasFocus() then
+        frame.edit:SetFocus()
+      end
+    end)
+  end
 end

@@ -40,6 +40,40 @@ local function characterKey(self)
   if not self.secret(character) and type(character) == "string" then return character end
 end
 
+local function savedRefusals(self, create)
+  local key = characterKey(self)
+  if not key or not self.db then return end
+  local db = self.db
+  if type(db.discoveryRefusals) ~= "table" then
+    if not create then return end
+    db.discoveryRefusals = {}
+  end
+  if create and type(db.discoveryRefusals[key]) ~= "table" then db.discoveryRefusals[key] = {} end
+  local entries = db.discoveryRefusals[key]
+  if type(entries) == "table" then return entries end
+end
+
+function DW:ResetPublicJoinRefusals()
+  local key = characterKey(self)
+  if key and type(self.db.discoveryRefusals) == "table" then self.db.discoveryRefusals[key] = nil end
+  self.db.discoveryRefusalPause = nil
+end
+
+local function currentRefusals(self, names)
+  local db = self.db
+  local entries = savedRefusals(self, type(db.discoveryRefusalPause) == "table")
+  if not entries then return end
+  if type(db.discoveryRefusalPause) == "table" then
+    for _, name in ipairs(names) do
+      if db.discoveryRefusalPause[name] and not entries[name] then entries[name] = {count=5, retryAt=0} end
+    end
+    db.discoveryRefusalPause = nil
+  end
+  for name in pairs(entries) do
+    if name ~= names[1] and name ~= names[2] then entries[name] = nil end
+  end
+end
+
 local function ownedChannels(self)
   local character = characterKey(self)
   if not character or not self.db then return end
@@ -153,8 +187,8 @@ local function noticeName(self, display, base)
 end
 
 local function beginLeave(self, name, now, useSlot, knownListed)
-  local active, slot = self:ChannelMembership(name)
-  if active == nil then return end
+  local active, slot, reason, listedDisabled = self:ChannelMembership(name)
+  if active == nil or reason == "disabled" or (not active and listedDisabled) then return end
   if slot == 0 then
     if not knownListed then return end
     useSlot = false
@@ -225,15 +259,79 @@ local function currentInstance()
   if not DW.secret(instance) and type(instance)=="number" then return instance end
 end
 
-local function scheduleRetry(state, now, reason, instance)
+local function joinOutcome(self, outcome, now)
+  if not pending then return end
+  local entry = pending.entry
+  entry.outcome = outcome
+  if outcome == "notice" or outcome == "poll" then
+    entry.active = now - entry.at
+  end
+end
+
+local function recordLoss(self, name, state, reason)
+  if not state.activeSlot then return end
+  local at = GetTime()
+  local zone = type(GetZoneText) == "function" and GetZoneText()
+  if self.secret(zone) or type(zone) ~= "string" then zone = "unavailable" end
+  local instance
+  if IsInInstance then
+    local _, kind = IsInInstance()
+    instance = kind
+  end
+  if self.secret(instance) or type(instance) ~= "string" then instance = "unavailable" end
+  local swaps = self.ChannelOrderReport and self:ChannelOrderReport()
+  local swap
+  for i = #(swaps or {}), 1, -1 do
+    if swaps[i].channel == name then swap = swaps[i]; break end
+  end
+  local load = self.channelLoading and "loading" or self.sharingScreenAt
+    and ("load +%.1fs"):format(at-self.sharingScreenAt) or "load unknown"
+  local swapText = swap and ("swap %d>%d %.1fs earlier"):format(swap.from, swap.to, at-swap.at) or "no swap"
+  state.losses = state.losses or {}
+  if #state.losses == 3 then table.remove(state.losses,1) end
+  state.losses[#state.losses+1] = ("%.3f | %s (%s) | %s | last active slot %d | %s | %s"):format(
+    at, zone, instance, load, state.activeSlot, swapText, reason or "membership lost, reason unavailable")
+  state.activeSlot = nil
+  if self.ForgetPublicRoster then self:ForgetPublicRoster(name) end
+end
+
+function DW:RecordPublicRosterReady(name, at)
+  local state = states[name]
+  for i = #(state and state.joins or {}), 1, -1 do
+    local entry = state.joins[i]
+    if entry.active then
+      entry.roster = entry.roster or at-entry.at
+      return
+    end
+    if entry.outcome then return end
+  end
+end
+
+function DW:PublicChannelHistory(name)
+  local state = states[name]
+  return state and state.joins or {}, state and state.losses or {}
+end
+
+local function scheduleRetry(state, now, reason, name)
   state.temporary = math.min((state.temporary or 0) + 1, #temporaryWaits + 1)
   local wait = temporaryWaits[state.temporary] or RETRY_DELAY
   state.notice, state.retryAt = reason, now + wait
-  state.retryInstance = instance or currentInstance()
+  if reason == "NOT_ALLOWED_IN_CHANNEL" then
+    local entries = savedRefusals(DW, true)
+    local previous = entries and entries[name]
+    local count = math.min(5, (type(previous) == "table" and tonumber(previous.count) or 0) + 1)
+    wait = temporaryWaits[count] or RETRY_DELAY
+    state.retryAt = now + wait
+    local serverNow = DW.Now()
+    if DW.secret(serverNow) or type(serverNow) ~= "number" then
+      serverNow = pending.serverAt and pending.serverAt + now - state.at
+    end
+    if entries then entries[name] = {count=count, retryAt=serverNow and serverNow + wait} end
+  end
   return wait
 end
 
-local function confirm(self, name, now, slot)
+local function confirm(self, name, now, slot, source)
   local state = stateFor(name)
   if slot and state.activeSlot ~= slot then
     if self.ForgetPublicRoster then self:ForgetPublicRoster(name) end
@@ -242,8 +340,10 @@ local function confirm(self, name, now, slot)
   end
   confirmedAt = confirmedAt or now
   state.temporary, state.retryAt, state.blocked, state.fullCount, state.fullLimit = nil, nil, nil, nil, nil
-  state.retryInstance = nil
+  local entries = savedRefusals(self)
+  if entries then entries[name] = nil end
   if pending and pending.name == name then
+    joinOutcome(self, source or "poll", now)
     state.notice = state.notice or "membership confirmed"
     pending = nil
     self.channelMutationAt = now
@@ -253,14 +353,14 @@ end
 local function settlePending(self, now)
   if not pending then return end
   local active,slot = self:ChannelMembership(pending.name)
-  if active == nil then return end
   local instance = currentInstance()
+  if pending.instance and instance and pending.instance ~= instance then pending.entry.worldChanged = true end
+  if active == nil then pending.entry.unreadable = true; return end
   if active then
     confirm(self, pending.name, now, slot)
-  elseif pending.instance and instance and pending.instance~=instance then
-    pending = nil
   elseif now >= pending.endsAt then
-    scheduleRetry(stateFor(pending.name), now, "confirmation timed out", pending.instance)
+    joinOutcome(self, "timeout", now)
+    scheduleRetry(stateFor(pending.name), now, "confirmation timed out")
     pending = nil
   end
 end
@@ -379,6 +479,23 @@ function DW:PreparePublicDiscovery()
       end)
     end
   end
+  for _, api in ipairs({"JoinPermanentChannel", "JoinTemporaryChannel", "JoinChannelByName",
+    "LeaveChannelByName", "LeaveChannelByLocalID"}) do
+    if type(_G[api]) == "function" then
+      pcall(hooksecurefunc, api, function(channel)
+        if not self.channelActiveOperation and self.RecordExternalChannelCall then
+          self:RecordExternalChannelCall(api, channel)
+        end
+      end)
+    end
+  end
+  if C_ChatInfo and type(C_ChatInfo.SwapChatChannelsByChannelIndex) == "function" then
+    pcall(hooksecurefunc, C_ChatInfo, "SwapChatChannelsByChannelIndex", function(from, to)
+      if not self.channelActiveOperation and self.RecordExternalChannelCall then
+        self:RecordExternalChannelCall("SwapChatChannelsByChannelIndex", from, to)
+      end
+    end)
+  end
 end
 
 function DW:StopPublicDiscovery()
@@ -397,11 +514,17 @@ function DW:StopPublicDiscovery()
   end
 end
 
-local function nextAttempt(self, name, now, force, willLeave)
+local function nextAttempt(self, name, now, force, willLeave, manual)
   local state = stateFor(name)
   local reason = readinessWait(self, now)
   if reason then return nil, reason end
   if state.blocked then return nil, state.blocked .. " (blocked for this session)" end
+  local names = self:PublicDiscoveryNames()
+  if names[1] then currentRefusals(self, names) end
+  local entries = savedRefusals(self)
+  local refusal = entries and entries[name]
+  local paused = type(refusal) == "table" and (tonumber(refusal.count) or 0) >= 5
+  if paused and not (force or manual) then return nil, "channel refused five joins; paused until login" end
   if leaving then return nil, weeklyLeaveStatus(now) end
   if pending then
     return nil, pending.name == name and "waiting for join confirmation" or "waiting for the other join to finish"
@@ -413,7 +536,15 @@ local function nextAttempt(self, name, now, force, willLeave)
     end
     if active >= 2 then return nil, "waiting for a free DockWatch slot" end
   end
-  local when = force and now or state.retryAt or now
+  local when = now
+  if not (force or paused and manual) then
+    when = math.max(now, state.retryAt or 0)
+    local serverNow = self.Now()
+    local retryAt = type(refusal) == "table" and tonumber(refusal.retryAt)
+    if retryAt and not self.secret(serverNow) and type(serverNow) == "number" then
+      when = math.max(when, now + retryAt - serverNow)
+    end
+  end
   if nextAfterLeave then when = math.max(when, nextAfterLeave) end
   if confirmedAt and not willLeave then when = math.max(when, confirmedAt + SECOND_DELAY) end
   if when > now then return nil, ("next attempt in %d s"):format(math.ceil(when - now)) end
@@ -428,12 +559,19 @@ function DW:PublicRejoinAllowed(name)
   settlePending(self, now)
   local active = self:ChannelMembership(name)
   if active == nil then return nil, "channel membership unavailable" end
-  return nextAttempt(self, name, now, false, active)
+  return nextAttempt(self, name, now, false, active, true)
 end
 
-local function startJoin(self, name, now, owned)
+local function startJoin(self, name, now, owned, trigger)
   local state = stateFor(name)
-  pending = {name=name, endsAt=now + JOIN_TIMEOUT, wasOwned=owned[name], instance=currentInstance()}
+  local entry = {at=now, trigger=trigger or "periodic"}
+  state.joins = state.joins or {}
+  if #state.joins == 3 then table.remove(state.joins,1) end
+  state.joins[#state.joins+1] = entry
+  local serverAt = self.Now()
+  if self.secret(serverAt) or type(serverAt) ~= "number" then serverAt = nil end
+  pending = {name=name, endsAt=now + JOIN_TIMEOUT, wasOwned=owned[name],
+    instance=currentInstance(), serverAt=serverAt, entry=entry}
   owned[name] = true -- Survive a reload while the client is still confirming.
   state.notice, state.at, state.retryAt = nil, now, nil
   state.fullCount, state.fullLimit = nil, nil
@@ -442,7 +580,9 @@ local function startJoin(self, name, now, owned)
   local ok, result = self:ChannelCall("JoinTemporaryChannel " .. name, JoinTemporaryChannel, name)
   state.result = ok and not self.secret(result) and type(result) == "number" and tostring(result)
     or (ok and "no numeric result" or "Lua error")
+  entry.result = state.result
   if ok then return true, "requested " .. name .. "; waiting for confirmation" end
+  joinOutcome(self, "Lua error", now)
   pending = nil
   local wait = scheduleRetry(state, now, "Lua error")
   return false, ("%s join failed; next automatic attempt in %d s"):format(name, wait)
@@ -464,7 +604,7 @@ local function staleMemberships(self, names, owned)
   return stale
 end
 
-function DW:UpdatePublicDiscovery(force, target)
+function DW:UpdatePublicDiscovery(force, target, trigger)
   rosterHeld = nil
   if not self.db or not self.db.share then self:StopPublicDiscovery(); return nil, "sharing is off" end
   if self.channelObservationOnly then return nil, "channel observation mode is on" end
@@ -481,23 +621,19 @@ function DW:UpdatePublicDiscovery(force, target)
   end
   local names = self:PublicDiscoveryNames()
   if not names[1] then return nil, "waiting for server time and faction" end
+  currentRefusals(self, names)
   if target and target ~= names[1] and target ~= names[2] then return nil, "channel week changed; retry again" end
   if not JoinTemporaryChannel then return nil, "join API unavailable" end
-  local instance = currentInstance()
   local stale = staleMemberships(self, names, owned)
   local active, unavailable = 0, false
   for _, name in ipairs(names) do
     local state = stateFor(name)
-    if state.retryInstance and instance and state.retryInstance~=instance then
-      state.retryAt, state.temporary, state.retryInstance = nil, nil, nil
-    end
     local joined,slot = self:ChannelMembership(name)
     if joined then
       confirm(self, name, now, slot)
       active = active + 1
     elseif joined == false then
-      if state.activeSlot and self.ForgetPublicRoster then self:ForgetPublicRoster(name) end
-      state.activeSlot = nil
+      recordLoss(self, name, state)
     else
       unavailable = true
     end
@@ -532,8 +668,8 @@ function DW:UpdatePublicDiscovery(force, target)
   local skipped
   for _, name in ipairs(target and {target} or names) do
     if self:ChannelMembership(name) == false then
-      local allowed, reason = nextAttempt(self, name, now, force)
-      if allowed then return startJoin(self, name, now, owned) end
+      local allowed, reason = nextAttempt(self, name, now, force, nil, target ~= nil)
+      if allowed then return startJoin(self, name, now, owned, trigger or (force and "manual retry") or (target and "manual rejoin")) end
       skipped = skipped or name .. ": " .. reason
     end
   end
@@ -544,7 +680,7 @@ function DW:SchedulePublicZoneRetry()
   local token = {}
   self.publicZoneRetry = token
   C_Timer.After(3.1,function()
-    if self.publicZoneRetry==token and self.db and self.db.share then self.JoinChannel() end
+    if self.publicZoneRetry==token and self.db and self.db.share then self.JoinChannel(nil, nil, "world entry") end
   end)
 end
 
@@ -611,8 +747,7 @@ function DW:PublicDiscoveryNotice(notice, display, base, slot, lineID)
     for name, state in pairs(states) do
       if name:lower() == key then
         if state.quietLeaveUntil and GetTime() <= state.quietLeaveUntil then self.channelMutationAt = GetTime() end
-        state.activeSlot = nil
-        if self.ForgetPublicRoster then self:ForgetPublicRoster(name) end
+        recordLoss(self, name, state, notice)
         break
       end
     end
@@ -627,13 +762,30 @@ function DW:PublicDiscoveryNotice(notice, display, base, slot, lineID)
       end
     end
   end
-  if not pending or key ~= pending.name:lower() then return end
+  if not pending or key ~= pending.name:lower() then
+    -- A poll may confirm membership before WoW delivers the join notice.
+    if notice == "YOU_JOINED" or notice == "YOU_CHANGED" then
+      for name, state in pairs(states) do
+        local entries = state.joins
+        local entry = entries and entries[#entries]
+        if name:lower() == key and state.activeSlot and entry and entry.outcome == "poll" and not entry.noticeAt then
+          local elapsed = GetTime() - entry.at
+          if elapsed <= JOIN_TIMEOUT then entry.noticeAt, entry.notice = elapsed, notice end
+          break
+        end
+      end
+    end
+    return
+  end
   local name, now = pending.name, GetTime()
+  if notice == "NOT_ALLOWED_IN_CHANNEL" and (now > pending.endsAt or pending.externalJoin) then return end
   local state = stateFor(name)
+  pending.entry.noticeAt = pending.entry.noticeAt or now-pending.entry.at
+  pending.entry.notice = pending.entry.notice or notice
   if notice == "YOU_JOINED" or notice == "YOU_CHANGED" then
     state.notice = notice
     local active,slot = self:ChannelMembership(name)
-    if active then confirm(self, name, now, slot) end
+    if active then confirm(self, name, now, slot, "notice") end
   elseif permanentRefusal[notice] or quietRefusal[notice] or notice == "TOO_MANY_CHANNELS" then
     if permanentRefusal[notice] then
       state.blocked = notice
@@ -644,8 +796,9 @@ function DW:PublicDiscoveryNotice(notice, display, base, slot, lineID)
       if not pending.externalJoin and now < pending.endsAt and not self.secret(lineID) then
         state.quietAt, state.quietNotice, state.quietLine = now, notice, lineID
       end
-      scheduleRetry(state, now, notice, pending.instance)
+      scheduleRetry(state, now, notice, name)
     end
+    joinOutcome(self, "refusal", now)
     state.notice = notice
     if self.RecordBetaEvent then self:RecordBetaEvent("sharing", name .. " join refused", notice) end
     pending = nil

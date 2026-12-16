@@ -1333,7 +1333,7 @@ end
 function DW:CheckHeld()
   if not db then return end
   local now = DW.Now()
-  for _, r in pairs(db.routes) do
+  for key, r in pairs(db.routes) do
     local h = r.held
     if h and now - h.t > 2 * STALE then
       r.held = nil
@@ -1343,6 +1343,9 @@ function DW:CheckHeld()
       local ok = self:AddDeparture(r, h.from, h.t, true, h.sender)
       releasing = false
       if ok then
+        if self.RecordScheduleDecision then
+          self:RecordScheduleDecision("accepted", nil, nil, ("%s | %s | %.3f"):format(key, h.from, h.t), h.sender)
+        end
         dbg("your own sighting of", DW:Name(r, r.a), "<->", DW:Name(r, r.b),
           "is over 45 minutes old: using the time held aside")
         self:RefreshMap()
@@ -2585,7 +2588,10 @@ function DW:RecordShareTransport(kind, distribution, code)
     if kind == "peer" and distribution == "CHANNEL" then
       s.peerChannel = (tonumber(s.peerChannel) or 0) + 1
     end
-    if kind == "accepted" then s.lastAcceptedObservation = code end
+    if kind == "accepted" then
+      s.lastAcceptedObservation = code
+      if s == self.shareTransportSession then s.lastAcceptedPacketAt = GetTime() end
+    end
     if kind == "failed" then
       s.lastFailure = tostring(code):sub(1, 120)
       s.lastFailureAt = DW.Now()
@@ -3991,6 +3997,9 @@ local function onAddonMessage(prefix, text, dist, sender)
     if per and per >= MIN_P and per <= MAX_P and not r.period then r.period = per end
     local wasKnown = knownDep(r, from, t)
     local lane = tonumber(f[13])
+    local prior = DW.pendingCorrections[key] and DW.pendingCorrections[key][from]
+    local boat = DW.boatRideCandidates[key] and DW.boatRideCandidates[key][from]
+    local held = r.held and r.held.from == from and r.held
     if not isTest and not wasKnown then
       local allowed
       if DW:Builtin(r) then
@@ -4009,7 +4018,14 @@ local function onAddonMessage(prefix, text, dist, sender)
       end
       if DW.pendingCorrections[key] then DW.pendingCorrections[key][from] = nil end
       if not isTest then DW:RecordShareTransport("accepted", dist, t)
-          if DW.RecordScheduleDecision then DW:RecordScheduleDecision("accepted", dist, reportRoute, reportObservation, witness) end
+          if DW.RecordScheduleDecision then
+            DW:RecordScheduleDecision("accepted", dist, reportRoute, reportObservation, witness)
+            for _, stamp in ipairs(r.deps[from] or {}) do
+              if stamp ~= t and ((prior and stamp == prior.t) or (boat and stamp == boat.t) or (held and stamp == held.t)) then
+                DW:RecordScheduleDecision("accepted", dist, reportRoute, ("%s | %s | %.3f"):format(key, from, stamp), witness)
+              end
+            end
+          end
           if dist=="WHISPER" then
             if IS_DEV then
               DW:RecordDevBackupWhisper("acceptedAt",sender)
@@ -4132,12 +4148,12 @@ function DW:ChannelMembership(channel)
   local snap = self:ChannelSnapshot(channel)
   if snap.unknown then return nil, 0, "membership unavailable" end
   if snap.slot == 0 then
-    return false, 0, (snap.listName or snap.displayName) and "listed without an active slot" or "absent"
+    return false, 0, (snap.listName or snap.displayName) and "listed without an active slot" or "absent", snap.disabled
   end
   if snap.active == true then
     return true, snap.slot, snap.disabled == true and "display active; list flag disagrees" or "display active"
   elseif snap.active == false then
-    return false, snap.slot, "display inactive"
+    return false, snap.slot, "display inactive", snap.disabled
   elseif snap.disabled == true then
     return false, snap.slot, "disabled"
   end
@@ -4339,9 +4355,9 @@ function DW:PrintChannelHistory()
   end
 end
 
-function DW:ChannelJoined()
+function DW:ChannelJoined(active)
   if self.channelRejoinPending then return false end
-  local active = self:ChannelMembership()
+  if active == nil then active = self:ChannelMembership() end
   if active == nil then return false end
   if not (db and db.share) or not active then
     self.channelCandidateSince = nil
@@ -4482,8 +4498,8 @@ function DW:NormalizeChannelOrder()
     channelOrder.stopped = attempt.result
   end
   C_Timer.After(channelOrder.confirmAfter, function()
-    local active, slot = self:ChannelMembership(channel)
-    attempt.observed = slot
+    local active, slot, membership = self:ChannelMembership(channel)
+    attempt.observed, attempt.membership = slot, membership
     channelOrder.pending = nil
     self.channelReordering = nil
     if channelOrder.stopped then return end
@@ -4539,10 +4555,10 @@ if IS_DEV and DW.SetupDevChannel then
   end)
 end
 
-function DW.JoinChannel(force, target)
+function DW.JoinChannel(force, target, trigger)
   if DW.UpdatePublicDiscovery then
     CHANNEL = DW:PublicDiscoveryPrimary() or ""
-    local requested, reason = DW:UpdatePublicDiscovery(force, target)
+    local requested, reason = DW:UpdatePublicDiscovery(force, target, trigger)
     if CHANNEL ~= "" and not DW:ChannelJoined() then DW:NormalizeChannelOrder() end
     return requested, reason
   end
@@ -5589,7 +5605,8 @@ function DW:ApplyWindowAppearance()
   if not frame then return end
   frame:SetBackdropColor(0, 0, 0, math.max(0, math.min(1, tonumber(self.db.windowAlpha) or 0.7)))
   local size = self:StyleWindowText(frame.title)
-  frame.lineHeight = math.max(size+4,frame.reportButton and 18 or 0)
+  if frame.reportButton then frame.reportButton:SetShown(self.db.showReportButton ~= false) end
+  frame.lineHeight = math.max(size+4,frame.reportButton and self.db.showReportButton ~= false and 18 or 0)
   for i, fs in ipairs(lines) do
     self:StyleWindowText(fs)
     fs:ClearAllPoints()
@@ -5640,6 +5657,7 @@ local function buildFrame()
     report:HookScript("OnEnter", function(self)
       GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
       GameTooltip:SetText(L["Opens a bug report about this countdown that you can copy and share. Nothing is sent automatically."], 1, 1, 1, 1, true)
+      GameTooltip:AddLine(L["You can hide this button under %s."]:format(L["Display"] .. " → " .. L["Floating window appearance"]), 1, 1, 1, true)
       GameTooltip:Show()
     end)
     report:HookScript("OnLeave", GameTooltip_Hide)
@@ -6025,7 +6043,7 @@ local function perSecond()
   end
   for i = n + 1, #lines do lines[i]:Hide() end
   if n > 0 then
-    local w = math.max(140, frame.title:GetStringWidth() + (frame.reportButton and 96 or 16))
+    local w = math.max(140, frame.title:GetStringWidth() + (frame.reportButton and db.showReportButton ~= false and 96 or 16))
     for i = 1, n do w = math.max(w, lines[i]:GetStringWidth() + 16) end
     frame:SetSize(w, 10 + frame.lineHeight * (n + 1))
     frame:Show()
@@ -6183,7 +6201,9 @@ SlashCmdList.DOCKWATCH = function(input)
       "current TOC:", tostring(getMeta and getMeta(ADDON, "Version")),
       "sharing rosters find peers; schedules travel by whisper, guild, or group")
   elseif cmd == "report" and DW.OpenBugReport then
-    DW:OpenBugReport(rest:lower()=="sharing" and "sharing" or "window")
+    local description
+    if not secret(rest) and type(rest) == "string" and rest ~= "" then description = rest end
+    DW:OpenBugReport("command", description)
   elseif cmd == "channel" then
     if rest:lower() == "history" then
       DW:PrintChannelHistory()
@@ -6665,6 +6685,7 @@ ef:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE")
 ef:RegisterEvent("CHAT_MSG_CHANNEL_NOTICE_USER")
 ef:RegisterEvent("CHANNEL_ROSTER_UPDATE")
 ef:RegisterEvent("CHANNEL_UI_UPDATE")
+if DW.PublicDiscoveryNames or C_ChatInfo then pcall(ef.RegisterEvent, ef, "CHAT_MSG_RESTRICTED") end
 ef:RegisterEvent("PLAYER_LOGOUT")
 ef:RegisterEvent("LOADING_SCREEN_ENABLED")
 ef:RegisterEvent("LOADING_SCREEN_DISABLED")
@@ -6918,6 +6939,8 @@ ef:SetScript("OnEvent", function(_, event, ...)
     db.resumeFix = not fixDone and #fixBuf > 0 and GetTime() - fixLastEv <= 3
       and {at = DW.Now(), samples = fixBuf, boundary = DW.fixBoundary, transfer = DW.fixTransfer} or nil
   elseif event == "PLAYER_ENTERING_WORLD" then
+    local initial = ...
+    if db and not secret(initial) and initial == true and DW.ResetPublicJoinRefusals then DW:ResetPublicJoinRefusals() end
     DW.channelWorldAt = GetTime()
     if DW.RecordSharingTrace then DW:RecordSharingTrace("entered world") end
     if DW.SchedulePublicZoneRetry then DW:SchedulePublicZoneRetry() end
@@ -7023,25 +7046,50 @@ ef:SetScript("OnEvent", function(_, event, ...)
         request and request.active and ("request #" .. request.id) or "no active request"), true)
     end
     if DW.RunRosterScheduler then DW:RunRosterScheduler("CHANNEL_ROSTER_UPDATE") end
+  elseif event == "CHAT_MSG_RESTRICTED" and DW.RecordChatRestricted then
+    DW:RecordChatRestricted()
   elseif event == "CHANNEL_UI_UPDATE" and db and db.share then
-    if DW.RecordSharingTrace then DW:RecordSharingTrace("CHANNEL_UI_UPDATE", nil, true) end
-    -- A refresh invalidates the first absence observation.
-    local changed = GetTime()
-    DW.channelChangedAt = changed
-    DW.channelMissingSince, DW.channelJoinForced = nil, nil
-    C_Timer.After(1, function()
-      local joined = DW:ChannelMembership()
-      if joined then
-        DW:ChannelJoined()
-        DW:NormalizeChannelOrder()
-      elseif joined == false and DW.channelReadyAt then
-        C_Timer.After(2, function()
-          if DW.channelChangedAt == changed then DW.JoinChannel() end
-        end)
-      end
-    end)
+    DW:QueueChannelMembershipCheck()
   end
 end)
+
+-- Allow at most one pending check. Its deadline is set by the first event,
+-- so a steady stream cannot indefinitely postpone the next observation.
+function DW:QueueChannelMembershipCheck()
+  local changed = GetTime()
+  if self.RecordSharingTrace then self:RecordSharingTrace("CHANNEL_UI_UPDATE", nil, true) end
+  self.channelChangedAt = changed
+  self.channelMissingSince, self.channelJoinForced = nil, nil
+  if self.channelUICheck then
+    self.channelUICheck.events = self.channelUICheck.events + 1
+    return
+  end
+  local check = {events=1, deadline=changed+2.5}
+  self.channelUICheck = check
+  local function run()
+    local now = GetTime()
+    local due = math.min(DW.channelChangedAt+0.5, check.deadline)
+    if now < due then C_Timer.After(due-now, run); return end
+    DW.channelUICheck = nil
+    if not (db and db.share) then return end
+    local joined, slot, reason = DW:ChannelMembership()
+    if DW.RecordSharingTrace then
+      DW:RecordSharingTrace("channel membership check", ("%d updates | slot %d | %s"):format(check.events, slot, reason), true)
+    end
+    local observed = DW.channelChangedAt
+    if joined then
+      DW:ChannelJoined(joined)
+      DW:NormalizeChannelOrder()
+    elseif joined == false and DW.channelReadyAt then
+      C_Timer.After(2, function()
+        if not DW.channelUICheck and DW.channelChangedAt == observed and DW:ChannelJoinSettled(GetTime()) then
+          DW.JoinChannel(nil, nil, "channel UI")
+        end
+      end)
+    end
+  end
+  C_Timer.After(0.5, run)
+end
 
 function DW:QueueTimingSnapshot(payload, target) send(payload, "WHISPER", target) end
 

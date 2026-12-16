@@ -914,6 +914,8 @@ local function buildSettings()
     end,
     L["Drag the DockWatch Floating Window where you want it, then lock it again."])
 
+  checkbox(L["Show 'Report this' button"], 0,
+    function() return db.showReportButton ~= false end, function(v) db.showReportButton = v end)
   appearance("window", 0.7)
   section(L["Minimap countdown"], "minimapLabel")
   note(L["The time shown under DockWatch's button on your minimap."])
@@ -1135,6 +1137,8 @@ local function buildSettings()
 
   section("Bug Report")
   note("Copy your countdown, sharing state, and settings into one report.")
+  checkbox(L["Ask for a description before opening a bug report"], 0,
+    function() return db.askReportDescription ~= false end, function(v) db.askReportDescription = v end)
   buttonItem("Report a Bug",210,0,function() DW:OpenBugReport() end)
   buildSection = nil
 end
@@ -1346,6 +1350,7 @@ local function displaySample(cv, prefix, alpha, isBar, isLabel)
       local report = ns.CreateGoldButton(sample, "Report this", 82, 20)
       report:SetPoint("TOPRIGHT", -5, -3)
       report:EnableMouse(false)
+      sample.reportButton = report
     end
   end
   if isBar then
@@ -1390,7 +1395,9 @@ local function displaySample(cv, prefix, alpha, isBar, isLabel)
     else
       heading:SetPoint("TOPLEFT", 8, -7)
       countdown:SetPoint("TOPLEFT", 8, -11 - size)
-      height = 18 + (size + 4) * 2
+      local buttonShown = sample.reportButton and db.showReportButton ~= false
+      if sample.reportButton then sample.reportButton:SetShown(buttonShown or false) end
+      height = 18 + math.max(size + 4, buttonShown and 18 or 0) * 2
     end
     if alpha then
       local opacity = math.max(0, math.min(1, tonumber(db[prefix .. "Alpha"]) or alpha))
@@ -1398,7 +1405,9 @@ local function displaySample(cv, prefix, alpha, isBar, isLabel)
     end
     local measure = countdown.GetUnboundedStringWidth or countdown.GetStringWidth
     local textWidth = (wrapCountdown or isBar) and measure(countdown) or countdown:GetStringWidth()
-    local natural = isLabel and 110 or math.max(210, (textWidth or 0) + (isBar and 100 or 16), (heading:GetStringWidth() or 0) + 16)
+    local titlePadding = sample.reportButton and db.showReportButton ~= false and 96 or 16
+    local natural = isLabel and 110 or math.max(sample.reportButton and 140 or 210,
+      (textWidth or 0) + (isBar and 100 or 16), (heading:GetStringWidth() or 0) + titlePadding)
     sample:SetWidth(math.min(CANVAS_W - 20, natural))
     if isBar then
       local available = sample:GetWidth() - (clock:GetStringWidth() or 0) - 18
