@@ -24,9 +24,14 @@ ns.DW = ns.DW or {}
 -- bump when the times below change: everyone's learned times start over from them
 ns.DW.BUILTIN_VERSION = "2026-10-13"
 
+-- Fallback loops are for estimates only; base timing still grades and projects saved rides.
+-- Route mapping: Wago.Tools, Blizzard TaxiPath/TaxiNodes/TaxiPathNode (1.60.1.71542).
+-- Loop cross-check: Azeroth TripView and recorded DockWatch departures.
+-- Deeprun loop: Wago.Tools, Blizzard TransportAnimation (1.60.1.71542).
 ns.DW.BUILTIN_PATHS = {
   { -- Tirisfal Glades <-> Durotar
     id = "tirisfal-durotar", places = { "tirisfal-glades", "durotar" },
+    fallbackLoop = 356.2872,
     base = { ab = 104.2, ba = 129.8, wa = 61.0, wb = 61.1, loop = 356.29 }, -- verified
     seed = { a = 1796741731.305, b = 1796741896.673 },
     names = { "Tirisfal Glades", "Durotar" }, vehicle = "zeppelin",
@@ -37,6 +42,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Baradin Bay (Menethil) <-> The Long Wash (Auberdine), circuit leg
     id = "baradin-longwash", places = { "baradin-bay", "the-long-wash" },
+    fallbackLoop = 486.20714,
     loading = { ba = 35.4 }, -- median of two beta loading starts for this direction
     base = { ba = 79.0, wa = 60.61, wb = 61.0, loop = 486.21 }, -- verified
     seed = { b = 1796741787.614 },
@@ -47,6 +53,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Western Strand (Southshore) <-> The Long Wash, circuit leg
     id = "westernstrand-longwash", places = { "western-strand", "the-long-wash" },
+    fallbackLoop = 486.20714,
     base = { ab = 83.7, wa = 61.1, wb = 61.0, loop = 486.21 }, -- verified
     seed = { a = 1796741643.013 },
     names = { "Western Strand", "The Long Wash" }, vehicle = "ship",
@@ -56,6 +63,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Baradin Bay (Menethil) <-> Theramore Isle
     id = "baradin-theramore", places = { "baradin-bay", "theramore-isle" },
+    fallbackLoop = 329.315199,
     base = { ab = 102.9, ba = 104.2, wa = 61.1, wb = 60.5, loop = 329.32 }, -- verified
     seed = { a = 1796741807.219, b = 1796741641.587 },
     names = { "Baradin Bay", "Theramore Isle" }, vehicle = "ship",
@@ -66,6 +74,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Grom'gol Base Camp <-> Durotar
     id = "gromgol-durotar", places = { "gromgol-base-camp", "durotar" },
+    fallbackLoop = 303.4662,
     base = { ab = 104.3, ba = 77.2, wa = 60.7, wb = 61.0, loop = 303.35 }, -- verified
     seed = { a = 1796741837.798, b = 1796741699.349 },
     names = { "Grom'gol Base Camp", "Durotar" }, vehicle = "zeppelin",
@@ -76,6 +85,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Booty Bay <-> Ratchet
     id = "bootybay-ratchet", places = { "booty-bay", "ratchet" },
+    fallbackLoop = 350.82235,
     base = { ab = 122.8, ba = 106.0, wa = 61.1, wb = 61.2, loop = 350.82 }, -- verified
     seed = { a = 1796741660.719, b = 1796741844.668 },
     names = { "Booty Bay", "Ratchet" }, vehicle = "ship",
@@ -86,6 +96,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Stormwind Harbor <-> Mist's Edge
     id = "stormwind-mistsedge", places = { "stormwind-harbor", "mists-edge" },
+    fallbackLoop = 246.63489,
     base = { ab = 57.8, ba = 66.4, wa = 61.0, wb = 61.2, loop = 246.63 }, -- verified
     seed = { a = 1796741831.845, b = 1796741704.577 },
     names = { "Stormwind Harbor", "Mist's Edge" }, vehicle = "ship",
@@ -96,6 +107,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Grom'gol Base Camp <-> Tirisfal Glades
     id = "gromgol-tirisfal", places = { "gromgol-base-camp", "tirisfal-glades" },
+    fallbackLoop = 335.2972,
     base = { ab = 118.3, ba = 94.9, wa = 61.0, wb = 60.9, loop = 335.3 }, -- verified
     seed = { a = 1796741574.537, b = 1796741753.815 },
     names = { "Grom'gol Base Camp", "Tirisfal Glades" }, vehicle = "zeppelin",
@@ -106,6 +118,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Mist's Edge <-> Rut'theran Village
     id = "mistsedge-rutheran", places = { "mists-edge", "ruttheran-village" },
+    fallbackLoop = 316.10283,
     base = { ab = 90.5, ba = 103.2, wa = 60.9, wb = 61.0, loop = 316.18 }, -- verified
     seed = { a = 1796741818.153, b = 1796741653.900 },
     names = { "Mist's Edge", "Rut'theran Village" }, vehicle = "ship",
@@ -116,6 +129,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Western Strand (Southshore) <-> Baradin Bay (Menethil), circuit leg
     id = "westernstrand-baradin", places = { "western-strand", "baradin-bay" },
+    fallbackLoop = 486.20714,
     base = { ba = 140.8, wa = 61.1, wb = 60.61, loop = 486.21 }, -- verified
     seed = { b = 1796741440.874 },
     names = { "Western Strand", "Baradin Bay" }, vehicle = "ship",
@@ -125,6 +139,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Dalaran <-> Valanaar
     id = "dalaran-valanaar", places = { "dalaran", "valanaar" },
+    fallbackLoop = 358.8131,
     base = { ab = 106.6, ba = 130.0, wa = 61.0, wb = 60.9, loop = 358.75 }, -- verified
     seed = { a = 1796741774.050, b = 1796741582.850 },
     names = { "Dalaran", "Valanaar" }, vehicle = "ship",
@@ -145,6 +160,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Powderfuse Port <-> Steamwheedle Port
     id = "powderfuse-steamwheedle", places = { "powderfuse-port", "steamwheedle-port" },
+    fallbackLoop = 271.032414,
     base = { ab = 73.6, ba = 75.7, wa = 60.6, wb = 61.1, loop = 270.99 }, -- verified
     seed = { a = 1796741729.662, b = 1796741864.226 },
     names = { "Powderfuse Port", "Steamwheedle Port" }, vehicle = "ship",
@@ -155,6 +171,7 @@ ns.DW.BUILTIN_PATHS = {
   },
   { -- Feralas ferry, recorded in Forever on 2026-11-20.
     id = "forgottencoast-feathermoon", places = { "forgotten-coast", "feathermoon-stronghold" },
+    fallbackLoop = 317.0442,
     -- The offshore trip outbound is longer than the direct return.
     -- Coast wait was observed. Feathermoon wait is the remainder of the fitted loop.
     base = { ab = 136.01, ba = 58.95, wa = 61.05, wb = 61.03, loop = 317.04 },
@@ -173,6 +190,7 @@ ns.DW.BUILTIN_PATHS = {
 -- interval = how often a tram leaves each platform (both cars together).
 ns.DW.TRAM_PATHS = {
   id = "deeprun-tram", places = { "ironforge", "stormwind" },
+    fallbackLoop = 143.333,
   base = { ab = 59.2, ba = 59.0, wa = 12.29, wb = 12.07, interval = 71.67 }, -- verified
   -- The legacy combined fallback uses the same departures as the far track.
   seed = { a = 1796741771.080, b = 1796741843.246 },

@@ -88,16 +88,17 @@ end
 local function directionObject(dir, now)
   local rec, r = dir.record, dir.record.route
   local info = DW:DepartureInfo(r, dir.dock, now or DW.Now())
+  local period = info.period or r.period
   local out = {
     id = dir.id, routeId = rec.id,
     from = dir.from.id, to = dir.to.id,
     departs = DW:LeavesFrom(r, dir.dock),
     trip = r.dur and r.dur[dir.dock] or nil,
     wait = r.wait and r.wait[dir.dock] or nil,
-    period = r.period,
+    period = period,
     lanes = DW:IsMultiDock(r.docks[dir.dock]) and 2 or 1,
-    phase = info.departsAt and r.period
-      and math.floor(((info.departsAt % r.period) * 10) + 0.5) / 10 or nil,
+    phase = info.departsAt and period
+      and math.floor(((info.departsAt % period) * 10) + 0.5) / 10 or nil,
   }
   local s = scheduleFields(info)
   for k, v in pairs(s) do out[k] = v end
@@ -233,8 +234,9 @@ function API.GetDepartures(directionId, count)
   local now, info, out = DW.Now(), DW:DepartureInfo(dir.record.route, dir.dock, DW.Now()), {}
   count = count or 3
   if not info.departsAt then return { departureObject(dir, nil, now, info) } end
+  local period = info.period or dir.record.route.period
   for n = 0, count - 1 do
-    out[#out + 1] = departureObject(dir, info.departsAt + n * dir.record.route.period, now, info)
+    out[#out + 1] = departureObject(dir, info.departsAt + n * period, now, info)
   end
   return out
 end

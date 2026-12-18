@@ -740,7 +740,8 @@ local function mapDepartureInfo(self, route, from, now)
     mapDepartures[route] = directions
   end
   local result = directions[from]
-  if not result or (result.departsAt and result.departsAt < now) then
+  if not result or (result.departsAt and result.departsAt < now)
+    or (result.validUntil and result.validUntil < now) then
     local stats = self.mapCPUCapture
     local started = stats and debugprofilestop()
     result = self:DepartureInfo(route, from, now)
@@ -751,7 +752,8 @@ local function mapDepartureInfo(self, route, from, now)
 end
 
 local function mapNextDeparture(self, route, from, now)
-  return mapDepartureInfo(self, route, from, now).departsAt
+  local info = mapDepartureInfo(self, route, from, now)
+  return info.departsAt, info.legacyLast, info.period
 end
 
 local function update(refreshDepartures)

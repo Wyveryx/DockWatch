@@ -1429,10 +1429,11 @@ end
 
 -- Select an eligible departure at one actual origin. A validated ride can
 -- establish the display phase without changing the reference used to grade peers.
-function DW:ActiveDepartureEvidence(r, from, now)
+function DW:ActiveDepartureEvidence(r, from, now, maxAge)
   local list = r.deps[from]
   if not (list and #list > 0) then return end
   local cutoff = self:TimingCutoff(r, now)
+  if maxAge then cutoff = math.max(cutoff, now - maxAge) end
   local own = r.own and r.own[from]
   local peer = r.peerRideAnchor and r.peerRideAnchor[from]
   local reference = self:ProtectedPhase(r, from)
@@ -1448,10 +1449,10 @@ function DW:ActiveDepartureEvidence(r, from, now)
   return latest, false
 end
 
-function DW:CircuitDeparture(r, from, now)
+function DW:CircuitDeparture(r, from, now, maxAge)
   local _, offset = self:CircuitLeg(r, from)
   if not offset then return end
-  local confirmed, own = self:ActiveDepartureEvidence(r, from, now)
+  local confirmed, own = self:ActiveDepartureEvidence(r, from, now, maxAge)
   local anchor, direct
   if confirmed then
     anchor, direct = confirmed - offset, true
@@ -1460,7 +1461,7 @@ function DW:CircuitDeparture(r, from, now)
       for _, dock in ipairs({legRoute.a, legRoute.b}) do
         local _, legOffset = self:CircuitLeg(legRoute, dock)
         if legOffset and legRoute.period then
-          local t, witnessed = self:ActiveDepartureEvidence(legRoute, dock, now)
+          local t, witnessed = self:ActiveDepartureEvidence(legRoute, dock, now, maxAge)
           if t and (not confirmed or t > confirmed) then
             anchor, confirmed, own = t - legOffset, t, witnessed
           end
@@ -1475,12 +1476,16 @@ function DW:CircuitDeparture(r, from, now)
   return { state = "scheduled", source = direct and "seen" or "derived",
     departsAt = nextT, anchorAt = anchor, confirmedAt = confirmed,
     legacyLast = direct and confirmed or nil,
+    validUntil = maxAge and confirmed + maxAge or nil,
     approximate = (not direct and not own) or now - confirmed > DISPLAY_STALE,
     ownConfirmed = own and now - confirmed <= STALE or false }
 end
 
 function DW:DepartureInfo(r, from, now)
-  local circuit = r.period and self:CircuitDeparture(r, from, now)
+  local entry = r.tramTrack and self.TRAM_PATHS or self:Builtin(r)
+  local fallbackLoop = entry and entry.fallbackLoop
+  local maxAge = fallbackLoop and DISPLAY_STALE or nil
+  local circuit = r.period and self:CircuitDeparture(r, from, now, maxAge)
   if circuit then return circuit end
   if not r.tramTrack and self.TramEnds(r) then
     local one=self:DepartureInfo(self:TramTrack(r,1),from,now)
@@ -1494,22 +1499,25 @@ function DW:DepartureInfo(r, from, now)
   end
   if r.period and self:VerifiedTiming(r) then
     if not self:LeavesFrom(r, from) then return {state="unavailable", reason="no_departure"} end
-    local confirmed, own = self:ActiveDepartureEvidence(r, from, now)
+    local confirmed, own = self:ActiveDepartureEvidence(r, from, now, maxAge)
     local anchor, source = confirmed, "seen"
     if not anchor and not self:CircuitLeg(r, from) then
       local other = self:Other(r, from)
       local trip, wait = r.dur[other], r.wait and r.wait[from]
       if trip and wait and self:LeavesFrom(r, other) then
-        confirmed, own = self:ActiveDepartureEvidence(r, other, now)
+        confirmed, own = self:ActiveDepartureEvidence(r, other, now, maxAge)
         if confirmed then anchor, source = confirmed + trip + wait, "derived" end
       end
     end
     if not anchor then anchor, source = seedBase(self, r, from, true), "built_in" end
     if not anchor then return {state="learning", reason="departure_unknown"} end
-    local nextT = anchor + math.ceil((now - anchor) / r.period) * r.period
-    if nextT < now then nextT = nextT + r.period end
-    return { state = "scheduled", source = source, departsAt = nextT,
+    local estimateLoop = source == "built_in" and fallbackLoop or nil
+    local period = estimateLoop or r.period
+    local nextT = anchor + math.ceil((now - anchor) / period) * period
+    if nextT < now then nextT = nextT + period end
+    return { state = "scheduled", source = source, departsAt = nextT, period = estimateLoop,
       anchorAt = anchor, confirmedAt = confirmed, legacyLast = source == "seen" and confirmed or nil,
+      validUntil = confirmed and maxAge and confirmed + maxAge or nil,
       approximate = (source ~= "seen" and not own) or now - confirmed > DISPLAY_STALE,
       ownConfirmed = own and now - confirmed <= STALE or false }
   end
@@ -1561,7 +1569,7 @@ end
 
 function DW:NextDeparture(r, from, now)
   local info = self:DepartureInfo(r, from, now)
-  return info.departsAt, info.legacyLast
+  return info.departsAt, info.legacyLast, info.period
 end
 
 -- Seconds since the transport left `from`, if it's still underway.
@@ -1572,9 +1580,10 @@ function DW:TransitElapsed(r, from, now, nextDeparture)
   if (self.TramEnds(r) or self:Builtin(r)) and r.period then
     -- Arrivals and departures must describe the same selected track phase,
     -- including fallback while unpaired evidence is held for recovery.
-    local nextT = nextDeparture(self, r, from, now)
+    local nextT, _, period = nextDeparture(self, r, from, now)
     if not nextT then return nil end
-    local e = (now - (nextT - r.period)) % r.period
+    period = period or r.period
+    local e = (now - (nextT - period)) % period
     if e >= 0 and e <= dur then return e end
     return nil
   end
@@ -5766,6 +5775,7 @@ function DW:PrintTimingDiagnostics(filter)
         local info = self:DepartureInfo(r, from, now)
         local deps = r.deps[from] or {}
         msg("  from " .. self:DisplayName(r, from) .. "; source=" .. tostring(info.source or info.reason)
+          .. (info.period and "; fallback loop=" .. tostring(info.period) or "")
           .. "; approximate=" .. tostring(info.approximate) .. "; next departure in=" .. tostring(info.departsAt and math.floor(info.departsAt - now))
           .. "s; observation age=" .. tostring(info.confirmedAt and math.floor(now - info.confirmedAt)) .. "s; sightings=" .. #deps
           .. "; boarding alert=" .. tostring(self:BoardingAlertAllowed(r, from, now)))

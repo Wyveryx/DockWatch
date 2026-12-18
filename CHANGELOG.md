@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.4 - 2026-12-18
+
+### TL;DR - The tram got a better watch.
+
+- Updated the built-in arrival and departure timers for both Deeprun Tram tracks and most boat and zeppelin routes. DockWatch uses these estimates when recent ride or shared timing is unavailable. Your saved rides keep their timing.
+
+If WoW refuses to join a sharing channel or the channel disappears from the list, DockWatch may have trouble finding other players to share times with. I reproduced this with addons turned off and am looking into it.
+
 ## 3.0.3 - 2026-12-16
 
 - Bug reports open with an optional “What happened?” box and a blinking cursor. Press Enter or click Continue to open the report, even if the box is empty. Shift+Enter adds a new line. Clicking X or pressing Escape opens the report without the description.
