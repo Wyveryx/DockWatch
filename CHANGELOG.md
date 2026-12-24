@@ -1,5 +1,27 @@
 # Changelog
 
+## 3.2.5 — 12.25
+
+### TL;DR - I shrank the icons. The boats still charge full fare.
+
+- Boat and zeppelin icons can go down to 14 px, and your sizes stick after a reload.
+- Countdown text has its own size now. Zooming the map or resizing the icons leaves the text alone.
+- You can hide the red “You're doing that too fast” message. The option is off by default and only hides that message. We're still working on the cause.
+- The new options are translated into every language DockWatch supports.
+- A last-minute visit from a special someone is coming soon. Keep an eye on the docks.
+
+## 3.1.5
+
+### TL;DR - A few bug fixes and a suspicious amount of holiday cheer. The docks aren’t saying why.
+
+- A little holiday cheer has made its way into DockWatch. I’ll leave the rest for you to find.
+- Already on the boat? You can now use the announcement button to tell people when you’ll arrive.
+- Left-click DockWatch in your broker display to open or close settings. Use the X to clear your search, or just close the window.
+- Sharing & Support now shows whether DockWatch can read its player lists, whether it has any saved peers to ask, and when it last accepted a schedule.
+- DockWatch recovers better when WoW drops a sharing channel or leaves a join hanging. If the player lists come up empty, it can ask someone it’s shared with before.
+- Fixed a case where a valid boat departure could get stuck waiting for another report.
+- Fixed bogus boat countdowns along the Savage Coast.
+
 ## 3.0.4 - 2026-12-18
 
 ### TL;DR - The tram got a better watch.

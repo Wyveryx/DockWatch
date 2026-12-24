@@ -189,6 +189,12 @@ local refreshAt, deferredAt, diagnosticFor = {}, {}, {}
 local scheduler, lastRefresh, rosterNames, reconcileAt = nil, nil, {}, nil
 local requestNumber = 0
 
+local function markRefreshLost(channel)
+  if lastRefresh and lastRefresh.channel == channel then
+    lastRefresh.lost = true
+  end
+end
+
 local function rosterTrace(kind, detail, operation)
   if DW.RecordSharingTrace then DW:RecordSharingTrace(kind, detail, operation) end
 end
@@ -308,6 +314,7 @@ local function continueRequest(self, request, now, trigger)
   if not slot or slot ~= request.slot then
     if slot then refreshAt[channel] = nil end
     samplesByChannel[channel] = nil
+    markRefreshLost(channel)
     finishRequest(request, "channel membership lost or slot changed")
     return
   end
@@ -370,7 +377,9 @@ function DW:RunRosterScheduler(trigger)
     local urgent = diagnosticFor[channel]
     if now >= (refreshAt[channel] or 0) then
       local reason = hold
+      -- A lost roster should not delay the first sample of a surviving one.
       if not reason and not urgent and lastRefresh and lastRefresh.channel ~= channel
+        and (not lastRefresh.lost or samplesByChannel[channel])
         and now - lastRefresh.at < STAGGER then reason = "staggered refresh" end
       if reason then recordDeferral(channel, reason, now)
       else
@@ -491,17 +500,34 @@ function DW:PeerDiscoveryTick(cached)
   end
   if (tonumber(budget.count) or 0) >= 3 or now - (tonumber(db.discoveryLastQuery) or 0) < 20 then return end
   local members = cached or self:DiscoveryRoster()
+  local fallback
+  local lastFallback = tonumber(db.discoveryFallbackAt)
+  if not cached and #members == 0 and not self.channelObservationOnly
+    and (not lastFallback or lastFallback > now or now - lastFallback >= 600) then
+    local recentTargets = {}
+    for _, entry in ipairs(recent) do
+      local key = self:WhisperTargetKey(entry.name)
+      if key and now - entry.at <= 600 then recentTargets[key] = true end
+    end
+    fallback = self:KnownDiscoveryPeer(now, recentTargets)
+    if fallback then members = {fallback} end
+  end
   local watch=self:ActiveDevBackupWatch()
   if watch then
     watch.checkedAt=now
     if #members>0 then watch.seenAt=now end
   end
   for _, name in ipairs(members) do
-    if (not asked[name] or now - asked[name] > 600) and self:RequestPeerSchedule(name) then
+    if (not asked[name] or now - asked[name] > 600) and self:RequestPeerSchedule(name, nil, fallback ~= nil) then
       if not asked[name] and #recent >= 100 then asked[recent[100].name] = nil end
       firstRoster = firstRoster == 1 and 2 or 1
       asked[name], db.discoveryLastQuery = now, now
       budget.count = (tonumber(budget.count) or 0) + 1
+      if fallback then
+        db.discoveryFallbackAt = now
+        self.knownPeerQueries = (self.knownPeerQueries or 0) + 1
+        if self.RecordBetaEvent then self:RecordBetaEvent("sharing", "Schedule request queued from known peer history", "WHISPER") end
+      end
       if watch then self:RecordDevBackupWhisper("requestAt",name) end
       return name
     end
@@ -513,9 +539,10 @@ function DW:PublicRosterReadable(channel)
   return sample and self.Now() - sample.at < SAMPLE_LIFETIME
 end
 
-function DW:ForgetPublicRoster(channel)
+function DW:ForgetPublicRoster(channel, membershipLost)
   local request = requestsByChannel[channel]
   if request and request.active then finishRequest(request, "membership reset") end
+  if membershipLost then markRefreshLost(channel) end
   if samplesByChannel[channel] == self.discoveryRosterCache then self.discoveryRosterCache = nil end
   requestsByChannel[channel], samplesByChannel[channel], statesByChannel[channel] = nil, nil, nil
   refreshAt[channel], deferredAt[channel], diagnosticFor[channel] = nil, nil, nil

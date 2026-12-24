@@ -116,7 +116,7 @@ local defaults = {
   windowAlpha = 0.7, windowFont = "default", windowFontSize = 12, windowOutline = "OUTLINE",
   lineAlpha = 0.9,                         -- route-line opacity
   transportIconScale = 1,                 -- moving boat, zeppelin and tram icon size
-  dockPinScale = 1,                       -- stationary dock timer size (22px minimum)
+  dockPinScale = 1,                       -- stationary dock timer size (14px minimum)
   boatDockIcon = "watch",
   zeppelinDockIcon = "watch",
   flightTimers = false,                    -- optional flight-map and in-flight timers
@@ -1942,12 +1942,32 @@ end
 -- Bay to" a spot off the coast); those times are wrong and aren't kept.
 local MIDSEA_R = 60 -- yards from a recorded path
 -- how far a spot is from the segment p-q (same instance)
-local function segDist(x, y, p, q)
-  local dx, dy = q[3] - p[3], q[4] - p[4]
+local function segDist(x, y, px, py, qx, qy)
+  local dx, dy = qx - px, qy - py
   local len2 = dx * dx + dy * dy
-  local f = len2 > 0 and math.max(0, math.min(1, ((x - p[3]) * dx + (y - p[4]) * dy) / len2)) or 0
-  return dist(x, y, p[3] + dx * f, p[4] + dy * f)
+  local f = len2 > 0 and math.max(0, math.min(1, ((x - px) * dx + (y - py) * dy) / len2)) or 0
+  return dist(x, y, px + dx * f, py + dy * f)
 end
+
+-- Apply the extra approach geometry only to trips paired with the other berth.
+-- A peer can report a schedule in either direction for the same false dock.
+function DW:IsTransitEndpointPair(from, to)
+  if not (from and to and self.BUILTIN_PATHS) then return false end
+  for _, entry in ipairs(self.BUILTIN_PATHS) do
+    local approach = entry.nonStopApproach
+    if approach then
+      local point, berth = from, to
+      if point.i ~= approach[1][1] then point, berth = to, from end
+      local p, q = approach[1], approach[2]
+      if point.i == p[1] and nearDock(berth, entry.b)
+         and segDist(point.x, point.y, p[2], p[3], q[2], q[3]) <= MIDSEA_R then
+        return true
+      end
+    end
+  end
+  return false
+end
+
 local function midSea(i, x, y)
   if not (DW.BUILTIN_PATHS and i and x and y) or MULTI[i] or knownIdx(i, x, y) then return false end
   for _, e in ipairs(DW.BUILTIN_PATHS) do
@@ -1963,7 +1983,7 @@ local function midSea(i, x, y)
               -- across the map without a loading screen)
               local nq = p[n + 1]
               if nq and nq[2] == i and dist(q[3], q[4], nq[3], nq[4]) <= 80 * math.max(0.5, nq[1] - q[1])
-                 and segDist(x, y, q, nq) <= MIDSEA_R then return true end
+                 and segDist(x, y, q[3], q[4], nq[3], nq[4]) <= MIDSEA_R then return true end
             end
           end
         end
@@ -2580,7 +2600,18 @@ function DW:DeliverySample(kind, dist, value)
   counters[kind] = (counters[kind] or 0) + 1
 end
 
-function DW:RecordShareTransport(kind, distribution, code)
+-- Schedule packets have no request ID. Attribute a whisper only after an
+-- acknowledged saved-peer query to that same sender, within its reply window.
+function DW:SavedPeerReplyFrom(sender)
+  local reply = self.savedPeerReply
+  if reply and GetTime() >= reply.expiresAt then
+    self.savedPeerReply = nil
+    return
+  end
+  if reply and self:WhisperTargetKey(sender) == reply.key then return reply end
+end
+
+function DW:RecordShareTransport(kind, distribution, code, sender)
   self.shareTransportSession = self.shareTransportSession or { byDistribution = {} }
   for _, s in ipairs({self:ShareTransportStats(), self.shareTransportSession}) do
     s[kind] = (tonumber(s[kind]) or 0) + 1
@@ -2599,7 +2630,12 @@ function DW:RecordShareTransport(kind, distribution, code)
     end
     if kind == "accepted" then
       s.lastAcceptedObservation = code
-      if s == self.shareTransportSession then s.lastAcceptedPacketAt = GetTime() end
+      if s == self.shareTransportSession then
+        s.lastAcceptedPacketAt = GetTime()
+        s.lastAcceptedDistribution = how
+        local reply = how == "WHISPER" and self:SavedPeerReplyFrom(sender)
+        s.lastAcceptedFromSavedPeer = reply and reply.acknowledged or nil
+      end
     end
     if kind == "failed" then
       s.lastFailure = tostring(code):sub(1, 120)
@@ -2642,6 +2678,14 @@ function DW:SendSharePacket(e, target)
   end
   if ok and (code == nil or code == true or code == 0) then
     self:RecordShareTransport("sent", e.dist)
+    if e.dist == "WHISPER" and e.m:sub(1, 2) == "Q;" then
+      local key = self:WhisperTargetKey(target)
+      if e.savedPeerFallback and key then
+        self.savedPeerReply = { key = key, expiresAt = GetTime() + echo.window(180) }
+      elseif self.savedPeerReply and self.savedPeerReply.key == key then
+        self.savedPeerReply = nil
+      end
+    end
     if e.dist == "CHANNEL" or e.dist == "GUILD" or e.trackEcho then echo.note(e.m, e.dist) end
     return true
   end
@@ -2690,7 +2734,7 @@ end
 
 -- queue a message: to your layer's channel (default), your guild, your
 -- party or raid, or a whisper to one player
-local function send(m, dist, target, trackEcho, gossip, fresh)
+local function send(m, dist, target, trackEcho, gossip, fresh, savedPeerFallback)
   if not db.share then return false end
   dist = dist or "CHANNEL"
   if dist == "GUILD" and not (IsInGuild and IsInGuild()) then return false end
@@ -2743,7 +2787,7 @@ local function send(m, dist, target, trackEcho, gossip, fresh)
     end
   end
   table.insert(queue, position, {m=m, raw=raw, dist=dist, target=target, trackEcho=trackEcho,
-                                queuedAt=DW.Now(), gossip=gossip, fresh=fresh})
+                                queuedAt=DW.Now(), gossip=gossip, fresh=fresh, savedPeerFallback=savedPeerFallback})
   if dist == "WHISPER" then DW:PumpWhispers()
   elseif not sending then sending = true pump() end
   return true
@@ -2776,8 +2820,8 @@ local RELAY_TO       = 5          -- players to whisper per fresh sighting
 local RELAY_GRACE    = 60         -- after joining the channel, listen this long
                                   -- (to learn who's on our layer) before whispering
 local PEER_COOLDOWN  = 60         -- seconds between whispers to one player
-local PEER_KEEP      = 7 * 86400  -- forget peers not heard from in a week
-local PEER_MAX       = 100
+local PEER_KEEP      = 14 * 86400 -- expire peers by last confirmed contact
+local PEER_MAX       = 500
 local OFFLINE_SKIP   = 30 * 60    -- don't whisper someone "not online" for this long
 local RELAY_RECENT   = 10 * 60    -- only whisper players heard from this recently
 local SAME_LAYER     = 10 * 60    -- heard in our channel this recently = same layer
@@ -2792,34 +2836,73 @@ local whisperReplyAt = {} -- name -> GetTime() we last answered their whispered 
 -- don't try to whisper across factions
 function DW.QueryMsg() return "Q;" .. VERSION .. ";" .. (myFaction or "") end
 
+local function confirmedPeerAt(peer, now)
+  if type(peer) ~= "table" then return end
+  -- Older saves record receipt of a direct reply in reachedAt.
+  local seen = peer.confirmedAt or peer.reachedAt
+  if type(seen) == "number" and seen > 0 and seen <= now and now - seen < PEER_KEEP then
+    return seen
+  end
+end
+
+local function prunePeers(limit)
+  if type(db.peers) ~= "table" then db.peers = {}; return end
+  local now = DW.Now()
+  if secret(now) or type(now) ~= "number" then return end
+  local list = {}
+  for name, peer in pairs(db.peers) do
+    -- Keep older observation history for the Sharing view, but only direct
+    -- replies from those saves qualify for automatic discovery fallback.
+    local seen = type(peer) == "table" and (peer.confirmedAt or peer.seen)
+    if type(name) ~= "string" or name == "" or type(seen) ~= "number"
+      or not (seen > 0 and seen <= now and now - seen < PEER_KEEP) then
+      db.peers[name] = nil
+    else
+      list[#list + 1] = { name = name, seen = seen }
+    end
+  end
+  if #list <= (limit or PEER_MAX) then return end
+  table.sort(list, function(a, b)
+    if a.seen == b.seen then return a.name < b.name end
+    return a.seen > b.seen
+  end)
+  for i = (limit or PEER_MAX) + 1, #list do db.peers[list[i].name] = nil end
+end
+
 local function notePeer(name, ver, dist, faction)
-  if not (db and name and name ~= "") then return end
-  db.peers = db.peers or {}
-  local p = db.peers[name] or {}
-  p.seen = GetServerTime()
-  if ver and ver ~= "" then p.ver = ver end
-  if faction == "Alliance" or faction == "Horde" then p.fac = faction end
-  p.off = nil
+  if not (db and type(name) == "string" and name ~= "") then return end
+  local now = DW.Now()
+  if secret(now) or type(now) ~= "number" then return end
+  db.peers = type(db.peers) == "table" and db.peers or {}
+  local peer = db.peers[name]
+  if type(peer) ~= "table" then
+    prunePeers(PEER_MAX - 1)
+    peer = {}
+    db.peers[name] = peer
+  end
+  peer.seen, peer.confirmedAt = now, now
+  if ver and ver ~= "" then peer.ver = ver end
+  if faction == "Alliance" or faction == "Horde" then peer.fac = faction end
+  if dist == "WHISPER" then peer.reachedAt = now end
+  peer.off = nil
   DW:ClearWhisperTargetOffline(name)
-  db.peers[name] = p
   if dist == "CHANNEL" then heardInChannel[name] = { t = GetTime(), layer = layerEpoch } end
   if dist == "GUILD" then heardInGuild[name] = true end
 end
 
-local function prunePeers()
-  if not db.peers then return end
-  local now, list = GetServerTime(), {}
-  for n, p in pairs(db.peers) do
-    if type(p) ~= "table" or now - (p.seen or 0) > PEER_KEEP then
-      db.peers[n] = nil
-    else
-      list[#list + 1] = { n = n, seen = p.seen }
+function DW:KnownDiscoveryPeer(now, recentlyAsked, onlyKey)
+  local best, latest
+  for name, peer in pairs(db.peers or {}) do
+    local seen = confirmedPeerAt(peer, now)
+    if seen and (not latest or seen > latest or (seen == latest and name < best))
+      and self:CanQueryPeer(name) then
+      local key = self:WhisperTargetKey(name)
+      if key and (not onlyKey or key == onlyKey) and not recentlyAsked[key] then
+        best, latest = name, seen
+      end
     end
   end
-  if #list > PEER_MAX then
-    table.sort(list, function(x, y) return x.seen > y.seen end)
-    for i = PEER_MAX + 1, #list do db.peers[list[i].n] = nil end
-  end
+  return best
 end
 
 local function verAtLeast(v, a, b, c) -- is version v at least a.b.c?
@@ -2969,9 +3052,10 @@ function DW:CanQueryPeer(name)
   return true
 end
 
-function DW:RequestPeerSchedule(name, snapshots)
+function DW:RequestPeerSchedule(name, snapshots, savedPeerFallback)
   if not self:CanQueryPeer(name) then return false end
-  if not send(self.QueryMsg() .. (snapshots and ";SNAP" or ""), "WHISPER", name) then return false end
+  local message = self.QueryMsg() .. (snapshots and ";SNAP" or "")
+  if not send(message, "WHISPER", name, nil, nil, nil, savedPeerFallback) then return false end
   self:RecordShareTransport("discoveryQuery", "WHISPER")
   return true
 end
@@ -3587,14 +3671,16 @@ function DW:PrepareBoatPeerCorrection(r, key, from, t, witness, evidence)
   local cutoff = math.max(restart, r.resetAt or 0)
   if t < cutoff then return false end
 
-  local function agrees(a, b, tolerance)
-    local laps = math.floor((a - b) / period + 0.5)
-    return math.abs(a - b - laps * period) <= tolerance
+  local function agrees(a, b, tolerance, interval)
+    local laps = math.floor((a - b) / interval + 0.5)
+    return math.abs(a - b - laps * interval) <= tolerance
   end
   local reference = self:ProtectedPhase(r, from)
   local info = self:DepartureInfo(r, from, now)
   local phase = ((info.approximate or info.source == "derived") and reference) or info.anchorAt or reference
-  local match = phase and agrees(t, phase, TOL)
+  -- With only a built-in estimate, validate against the same interval it displays.
+  local phasePeriod = (not reference and info.source == "built_in" and info.period) or period
+  local match = phase and agrees(t, phase, TOL, phasePeriod)
   local confirmed = info.confirmedAt and info.confirmedAt >= restart
   if evidence ~= "R" then
     return match and (restart == 0 or confirmed)
@@ -3610,7 +3696,7 @@ function DW:PrepareBoatPeerCorrection(r, key, from, t, witness, evidence)
     vote = nil
     byDock[from] = nil
   end
-  if vote and agrees(t, vote.t, 1) then
+  if vote and agrees(t, vote.t, 1, period) then
     if vote.witness == identity or math.abs(t - vote.t) < period / 2 then return false end
     local first, last = math.min(t, vote.t), math.max(t, vote.t)
     if r.own and r.own[from] and first <= r.own[from] then return false end
@@ -3813,18 +3899,17 @@ local function onAddonMessage(prefix, text, dist, sender)
   end
   if f[1] == "N" then DW:ReceiveRestartNotice(f, dist, sender) return end
   if f[1] == "D" then DW:DeliverySample("received", dist) end
-  if dist == "WHISPER" and (f[1] == "A" or (f[1] == "D" and f[18] == "G1")) then
-    local peer = db.peers and db.peers[sender]
-    if peer then peer.reachedAt = DW.Now() end
-  end
   if DW.PeerTestPacket then DW:PeerTestPacket(sender, f[1] == "D" and f[15] or f[2], dist, false) end
   if f[1] == "S" then
     if IS_DEV and dist == "WHISPER" and DW.ReceiveTimingSnapshot then DW:ReceiveTimingSnapshot(sender, f) end
     return
   end
   if f[1] == "A" then
-    if dist == "WHISPER" and type(f[2]) == "string" and f[2]:match("^%d+%.%d+%.%d+$") then
+    if dist == "WHISPER" and type(f[2]) == "string"
+      and (f[2]:match("^%d+%.%d+%.%d+$") or f[2]:match("^%d+%.%d+%.%d+%-dev$")) then
       notePeer(sender, f[2], dist)
+      local reply = DW:SavedPeerReplyFrom(sender)
+      if reply then reply.acknowledged = true end
       if DW.peerTest and sender == DW.peerTest.name then
         print("DockWatch peer reply:", sender, "version:", f[2], "recent observation directions:",
           tonumber(f[3]) or "invalid", "built-in baseline directions:", tonumber(f[4]) or "invalid")
@@ -3833,11 +3918,12 @@ local function onAddonMessage(prefix, text, dist, sender)
     return
   end
   if f[1] == "Q" then checkVersion(f[2]) elseif f[1] == "D" then checkVersion(f[15]) end
-  if f[1] == "Q" then notePeer(sender, f[2], dist, f[3])
-  elseif f[1] == "D" then notePeer(sender, f[15], dist, not IS_DEV and f[14] or nil) end
-
   if f[1] == "Q" then
     if not db.share then return end
+    if type(f[2]) == "string"
+      and (f[2]:match("^%d+%.%d+%.%d+$") or f[2]:match("^%d+%.%d+%.%d+%-dev$")) then
+      notePeer(sender, f[2], dist, f[3])
+    end
     if dist == "WHISPER" or dist == "PARTY" or dist == "RAID" then
       -- answer the requesting peer directly: answer just them
       local t = GetTime()
@@ -3909,6 +3995,9 @@ local function onAddonMessage(prefix, text, dist, sender)
     if MULTI[fi] and not DW.TramEnds({ a = "from", b = "to", docks = {
         from = { i = fi, x = fx, y = fy }, to = { i = ti, x = tx, y = ty } } }) then
       return rejected("tram report does not join opposite platforms")
+    end
+    if DW:IsTransitEndpointPair({ i = fi, x = fx, y = fy }, { i = ti, x = tx, y = ty }) then
+      return rejected("endpoint on a known transport approach")
     end
     -- one end out at sea, where a boat leaves the loading screen (see midSea)
     if midSea(fi, fx, fy) or midSea(ti, tx, ty) then return rejected("one end out at sea") end
@@ -4026,7 +4115,9 @@ local function onAddonMessage(prefix, text, dist, sender)
         if not r.peerRideAnchor[from] or t > r.peerRideAnchor[from] then r.peerRideAnchor[from] = t end
       end
       if DW.pendingCorrections[key] then DW.pendingCorrections[key][from] = nil end
-      if not isTest then DW:RecordShareTransport("accepted", dist, t)
+      if not isTest then
+          notePeer(sender, f[15], dist, f[14])
+          DW:RecordShareTransport("accepted", dist, t, sender)
           if DW.RecordScheduleDecision then
             DW:RecordScheduleDecision("accepted", dist, reportRoute, reportObservation, witness)
             for _, stamp in ipairs(r.deps[from] or {}) do
@@ -4063,6 +4154,7 @@ local function onAddonMessage(prefix, text, dist, sender)
       if dist == "WHISPER" or dist == "GUILD" then DW:Broadcast(r, from) end
       DW:RefreshMap()
     elseif not isTest and wasKnown then
+      notePeer(sender, f[15], dist, f[14])
       DW:RecordShareTransport("duplicate", dist)
     elseif not isTest then
       DW:RecordShareTransport("rejected", dist)
@@ -4531,9 +4623,15 @@ function DW:NormalizeChannelOrder()
   end)
 end
 
+function DW:ChannelSettleDeadline()
+  if self.channelWorldAt then
+    return math.max(self.channelWorldAt, self.channelChangedAt or self.channelWorldAt) + 3
+  end
+end
+
 function DW:ChannelJoinSettled(now)
-  if not self.channelWorldAt or self.channelLoading or self.channelReordering
-    or now - self.channelWorldAt < 3 or now - (self.channelChangedAt or self.channelWorldAt) < 3
+  local deadline = self:ChannelSettleDeadline()
+  if not deadline or now < deadline or self.channelLoading or self.channelReordering
     or (InCombatLockdown and InCombatLockdown()) then return false end
   if C_ChatInfo and C_ChatInfo.InChatMessagingLockdown and C_ChatInfo.InChatMessagingLockdown() then
     return false
@@ -4771,6 +4869,7 @@ function DW:SetSharing(enabled)
     DW.JoinChannel()
     if DW.StartPeerDiscovery then DW:StartPeerDiscovery() end
   else
+    self.savedPeerReply = nil
     if DW.StopPeerDiscovery then DW:StopPeerDiscovery() end
     if DW.StopGossip then DW:StopGossip() end
     if DW.StopPublicDiscovery then DW:StopPublicDiscovery() end
@@ -4853,6 +4952,10 @@ local function finishRide()
       from = { i = rd.i, x = rd.p1, y = rd.p2 },
       to = { i = rd.ei, x = rd.e1, y = rd.e2 } } }) then
     dbg("tram ride did not join opposite platforms: not recorded")
+    return
+  end
+  if DW:IsTransitEndpointPair({ i = rd.i, x = rd.p1, y = rd.p2 }, { i = rd.ei, x = rd.e1, y = rd.e2 }) then
+    dbg("ride started or ended on a known transport approach, not at a dock")
     return
   end
   if midSea(rd.i, rd.p1, rd.p2) or midSea(rd.ei, rd.e1, rd.e2) then
@@ -5588,7 +5691,7 @@ function DW:WindowFontChoices(prefix)
   end
   return choices
 end
-function DW:StyleWindowText(fs, prefix, scale)
+function DW:StyleWindowText(fs, prefix, scale, sizeOverride)
   prefix = prefix or "window"
   local settings = self.db
   local path = GameFontHighlight:GetFont()
@@ -5603,7 +5706,7 @@ function DW:StyleWindowText(fs, prefix, scale)
   local size = math.floor(math.max(10, math.min(24, tonumber(settings[prefix .. "FontSize"]) or 12)) + 0.5)
   local outline = settings[prefix .. "Outline"]
   if outline ~= "" and outline ~= "OUTLINE" and outline ~= "THICKOUTLINE" then outline = "OUTLINE" end
-  size = size * (scale or 1)
+  size = (sizeOverride or size) * (scale or 1)
   if not fs:SetFont(path, size, outline) then fs:SetFont((GameFontHighlight:GetFont()), size, outline) end
   fs:SetAlpha(1)
   fs:SetShadowColor(0, 0, 0, 1)
@@ -5925,6 +6028,10 @@ end
 
 function DW:IsRiding() return ride ~= nil end
 
+function DW:IsUnderwayForAnnouncement()
+  return ride ~= nil and not ride.boatQuietAt and not ride.boatWalkedOff and not ride.boatGap
+end
+
 local rawRideRows
 function DW:RideRows()
   local rows = rawRideRows(self)
@@ -5992,7 +6099,7 @@ end
 
 local function perSecond()
   if not (db and frame) then return end
-  local rows, nearbyMinimap
+  local rows, nearbyMinimap, rideRows
   DW.ridingView = false
   local flightRow = DW.FlightRow and DW:FlightRow()
   if flightRow then
@@ -6001,7 +6108,8 @@ local function perSecond()
     DW.minimapRows = db.etaMinimap and rows or {}
     if not db.etaWindow then rows = {} end
   elseif ride then
-    rows = DW:RideRows()
+    rideRows = DW:RideRows()
+    rows = rideRows
     local arrived = #rows > 0
     for _, row in ipairs(rows) do if not row.arrived then arrived = false end end
     -- pulled in at the platform (or nothing to count down): show the
@@ -6061,7 +6169,7 @@ local function perSecond()
     frame:Hide()
   end
 
-  if DW.UpdateDockAnnounce then DW:UpdateDockAnnounce(rows, not flightRow and not ride, now) end
+  if DW.UpdateDockAnnounce then DW:UpdateDockAnnounce(rows, not flightRow and not ride, now, rideRows) end
   if DW.RememberBetaWindow then
     DW:RememberBetaWindow(n,rows,flightRow and "flight" or ride and "on a transport" or "dock",now)
   end
@@ -6717,9 +6825,10 @@ ef:SetScript("OnEvent", function(_, event, ...)
       if db[k] == nil then db[k] = (type(v) == "table") and {} or v end
     end
     db.alertSecs = math.max(10, math.min(30, tonumber(db.alertSecs) or defaults.alertSecs))
-    db.transportIconScale = math.max(0.5, math.min(1.5, tonumber(db.transportIconScale) or defaults.transportIconScale))
-    db.dockPinScale = math.max(1, math.min(1.5, tonumber(db.dockPinScale) or defaults.dockPinScale))
+    db.transportIconScale = math.max(14 / 36, math.min(1.5, tonumber(db.transportIconScale) or defaults.transportIconScale))
+    db.dockPinScale = math.max(14 / 22, math.min(1.5, tonumber(db.dockPinScale) or defaults.dockPinScale))
     DW.db = db
+    prunePeers()
     if DW.PreparePublicDiscovery then DW:PreparePublicDiscovery() end
     wipe(DW.pendingCorrections)
     wipe(DW.boatRideCandidates)
@@ -6730,6 +6839,17 @@ ef:SetScript("OnEvent", function(_, event, ...)
     -- so if you turn them off after this, no later update turns them back on.
     if not db.clocksOn130 then db.dockPins, db.clocksOn130 = true, true end
     migrateToDockIds()
+    -- Keep the complete record out of active schedules, including before login.
+    for key, route in pairs(db.routes) do
+      local docks = route.docks
+      if docks and DW:IsTransitEndpointPair(docks[route.a], docks[route.b]) then
+        db.rejectedApproachRoutes = db.rejectedApproachRoutes or {}
+        local history = db.rejectedApproachRoutes[key] or {}
+        history[#history + 1] = route
+        db.rejectedApproachRoutes[key] = history
+        db.routes[key] = nil
+      end
+    end
     -- Seed shipped schedules as soon as SavedVariables are available. Map and
     -- minimap integrations can ask for routes before PLAYER_LOGIN; waiting
     -- until then made a fresh profile look empty until its first /reload.
@@ -6889,7 +7009,7 @@ ef:SetScript("OnEvent", function(_, event, ...)
       DW.baseResetNote = nil
       C_Timer.After(6, function() dbg("baselines refreshed from the built-in times") end)
     end
-    prunePeers()
+    C_Timer.NewTicker(600, function() prunePeers() end)
     C_Timer.NewTicker(30, function() DW:CheckHeld() end)
     C_Timer.NewTicker(IS_DEV and 5 or 15,function()
       if IS_DEV and not DW.UpdatePublicDiscovery and not db.share then DW:CleanDevBridge() end
@@ -6908,6 +7028,7 @@ ef:SetScript("OnEvent", function(_, event, ...)
     DW:SetupMap()
     if DW.HookTooltips then DW.HookTooltips() end
     if DW.SetupMinimap then DW:SetupMinimap() end
+    if DW.SetupRateLimitWarningFilter then DW:SetupRateLimitWarningFilter() end
     if DW.SetupOptions then DW:SetupOptions() end
     if DW.SetupFlights then DW:SetupFlights() end
     if DW.SetupCheck then DW:SetupCheck() end
@@ -6943,6 +7064,7 @@ ef:SetScript("OnEvent", function(_, event, ...)
       DW.fixSettles = GetTime() + 1
     end
   elseif event == "PLAYER_LOGOUT" and db then
+    prunePeers()
     local stop = DW.lastArr
     db.resumeBoatMeasurement = stop and stop.measurement and stop or nil
     db.resumeSouthshore = DW.southshoreStop
@@ -7091,8 +7213,11 @@ function DW:QueueChannelMembershipCheck()
       DW:ChannelJoined(joined)
       DW:NormalizeChannelOrder()
     elseif joined == false and DW.channelReadyAt then
-      C_Timer.After(2, function()
-        if not DW.channelUICheck and DW.channelChangedAt == observed and DW:ChannelJoinSettled(GetTime()) then
+      local settledAt = DW:ChannelSettleDeadline()
+      if not settledAt then return end
+      C_Timer.After(math.max(0, settledAt - now), function()
+        if db and db.share and not DW.channelUICheck and DW.channelChangedAt == observed
+           and DW:ChannelJoinSettled(GetTime()) and DW:ChannelMembership() == false then
           DW.JoinChannel(nil, nil, "channel UI")
         end
       end)

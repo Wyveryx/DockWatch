@@ -2,7 +2,7 @@
 ## Title: DockWatch
 ## Notes: Boat, zeppelin, and tram schedules, departure voices, map displays, and optional flight timers.
 ## Author: Wyveryx
-## Version: 3.0.4
+## Version: 3.2.5
 ## X-License: MIT
 ## IconTexture: Interface\Icons\INV_Misc_PocketWatch_01
 ## SavedVariables: DockWatchDB
@@ -22,10 +22,17 @@ DockWatchAPI.lua
 DockWatchView.lua
 DockWatchLDB.lua
 DockWatchAppearance.lua
+Seasonal\HolidayIcons.lua
 DockWatchMap.lua
 DockWatchMinimap.lua
 DockWatchDockAnnounce.lua
 DockWatchBugReport.lua
+Seasonal\Seasons.lua
+Seasonal\WinterVeil.lua
+Seasonal\WinterVeilDecor.lua
+Seasonal\WinterVeilSnow.lua
+Seasonal\NewYear.lua
+DockWatchRateLimitWarning.lua
 DockWatchOptions.lua
 DockWatchPeerDiscovery.lua
 

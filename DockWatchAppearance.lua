@@ -85,10 +85,16 @@ function DW:DockTimerVehicle(route)
   if built and built.vehicle then return built.vehicle end
   return route and self:RouteFaction(route) == 'Horde' and 'zeppelin' or 'ship'
 end
-function DW:DockTimerScale(mapScale)
-  -- 22 UI pixels is the floor, including compact maps and OpenMap zoom.
-  local manual = math.max(1, math.min(1.5, tonumber(self.db and self.db.dockPinScale) or 1))
+function DW:DockTimerScale(mapScale, isTram)
+  local manual = math.max(isTram and 1 or 14 / 22,
+    math.min(1.5, tonumber(self.db and self.db.dockPinScale) or 1))
   return math.max(1, mapScale or 1) * manual
+end
+
+function DW:TransportIconScale(mapScale, isTram)
+  local manual = math.max(isTram and 0.5 or 14 / 36,
+    math.min(1.5, tonumber(self.db and self.db.transportIconScale) or 1))
+  return (mapScale or 1) * manual
 end
 function DW:ApplyDockTimerTexture(texture, style)
   local filter = style.filter or 'LINEAR'

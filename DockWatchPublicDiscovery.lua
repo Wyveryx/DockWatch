@@ -292,7 +292,7 @@ local function recordLoss(self, name, state, reason)
   state.losses[#state.losses+1] = ("%.3f | %s (%s) | %s | last active slot %d | %s | %s"):format(
     at, zone, instance, load, state.activeSlot, swapText, reason or "membership lost, reason unavailable")
   state.activeSlot = nil
-  if self.ForgetPublicRoster then self:ForgetPublicRoster(name) end
+  if self.ForgetPublicRoster then self:ForgetPublicRoster(name, true) end
 end
 
 function DW:RecordPublicRosterReady(name, at)
@@ -355,10 +355,11 @@ local function settlePending(self, now)
   local active,slot = self:ChannelMembership(pending.name)
   local instance = currentInstance()
   if pending.instance and instance and pending.instance ~= instance then pending.entry.worldChanged = true end
-  if active == nil then pending.entry.unreadable = true; return end
+  if active == nil then pending.entry.unreadable = true end
   if active then
     confirm(self, pending.name, now, slot)
   elseif now >= pending.endsAt then
+    pending.entry.unreadableAtTimeout = active == nil
     joinOutcome(self, "timeout", now)
     scheduleRetry(stateFor(pending.name), now, "confirmation timed out")
     pending = nil

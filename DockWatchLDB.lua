@@ -117,7 +117,7 @@ function DW:SetupLDB()
     text = "DockWatch",
     OnTooltipShow = fillTooltip,
     OnClick = function(_, button)
-      if button == "LeftButton" and DW.OpenOptions then DW:OpenOptions() end
+      if button == "LeftButton" and DW.ToggleOptions then DW:ToggleOptions() end
       if button == "MiddleButton" then DW:CycleFactionDisplay() end
     end,
   })

@@ -16,6 +16,7 @@
 local ADDON, ns = ...
 if ns.DISABLED then return end
 local DW, L = ns.DW, ns.L
+local Seasonal = ns.Seasonal
 
 local NAME = "DockWatch"
 local FRAME_NAME = "DockWatchConfigFrame"
@@ -373,6 +374,17 @@ local PAGES = {
   { key = "travel", name = L["Travel & Alerts"], sub = L["Aboard, announcements and departure warnings"], icon = ICON_ZEPPELIN },
   { key = "support", name = L["Sharing & Support"], sub = L["Sharing and troubleshooting"], icon = ICON_TRAM },
 }
+if Seasonal then
+  PAGES[#PAGES + 1] = { key = "seasonal", name = L["Seasonal"], trim = true }
+end
+local function seasonalPage()
+  if Seasonal:GetSeason() == "newYear" then
+    return "Interface\\Icons\\Spell_Nature_AbolishMagic", L["New Year banner and takeoff fireworks"]
+  elseif Seasonal:GetSeason() == "winterVeil" then
+    return "Interface\\Icons\\INV_Holiday_Christmas_Present_01", L["Winter Veil artwork and flight bells"]
+  end
+  return "Interface\\Icons\\Spell_Nature_AbolishMagic", ""
+end
 local function pageInfo(key)
   for _, p in ipairs(PAGES) do if p.key == key then return p end end
   return PAGES[1]
@@ -402,6 +414,7 @@ local function section(title, previewKey)
     rule:SetPoint("TOPRIGHT", content, "TOPLEFT", W - 24 - tagW, y - 7)
     return y - 26
   end })
+  sec.item.section = sec
   sections[#sections + 1] = sec
   buildSection = sec
   return sec
@@ -474,7 +487,7 @@ local function checkbox(text, indent, get, set, tipText, apply, dep)
 end
 
 -- percent slider, same value handling as the previous panel's percentSlider
-local function slider(text, indent, get, set, tipText, minP, maxP, default, pixelBase, dep)
+local function slider(text, indent, get, set, tipText, minP, maxP, default, pixelBase, dep, apply, playSample)
   local holder = CreateFrame("Frame", nil, Config.content)
   local cap = label(holder, 13, C.text)
   cap:SetPoint("TOPLEFT")
@@ -512,7 +525,7 @@ local function slider(text, indent, get, set, tipText, minP, maxP, default, pixe
     show(v)
     if changing then return end
     set(pixelBase and math.floor(pixelBase * v / 100 + 0.5) / pixelBase or math.floor(v + 0.5) / 100)
-    Config.pendingSliderApply = true
+    if apply then apply() else Config.pendingSliderApply = true end
   end)
   s:SetScript("OnMouseWheel", function(self, delta)
     if self.IsEnabled and not self:IsEnabled() then return end
@@ -521,6 +534,13 @@ local function slider(text, indent, get, set, tipText, minP, maxP, default, pixe
   s:SetScript("OnEnter", function() thumb:SetColorTexture(rgb(C.brassHi)) end)
   s:SetScript("OnLeave", function() thumb:SetColorTexture(rgb(C.brass)) end)
   tip(s, text, tipText)
+  local sample
+  if playSample then
+    sample = flatButton(holder, L["Play Sample"], 112, 22, 12)
+    sample:SetPoint("BOTTOMRIGHT", holder, "BOTTOMRIGHT", 0, 1)
+    sample:SetScript("OnClick", playSample)
+    tip(sample, L["Play Sample"], L["Play one chime at the selected volume."])
+  end
   local function refresh()
     changing = true
     local v = math.max(minP, math.min(maxP, (tonumber(get()) or default) * 100))
@@ -537,7 +557,7 @@ local function slider(text, indent, get, set, tipText, minP, maxP, default, pixe
       holder:ClearAllPoints()
       holder:SetPoint("TOPLEFT", Config.content, "TOPLEFT", x, y)
       holder:SetSize(width, 42)
-      s:SetWidth(width)
+      s:SetWidth(sample and math.max(1, width - 122) or width)
       show(s:GetValue() or minP)
       return y - 50
     end })
@@ -805,6 +825,18 @@ local function applyMapSettings()
   Config.RefreshPreviews()
 end
 
+local function mapCountdownSize(text, indent, moving, seasonal, enabled)
+  local _, key = DW:MapCountdownSize(moving, seasonal)
+  slider(text, indent,
+    function() return DW:MapCountdownSize(moving, seasonal) / 100 end,
+    function(v) DW.db[key] = math.floor(v * 100 + 0.5) end,
+    L["Changes the countdown text size independently of the icon."], 8, 24, 0.13, 100, enabled,
+    function()
+      DW:RefreshMap()
+      Config.RefreshPreviews()
+    end)
+end
+
 local function appearance(prefix, alpha, noteText)
   local db = DW.db
   if alpha then
@@ -859,6 +891,49 @@ local function sharingText(state)
   if players == 0 then return L["Sharing: on, no players found yet"] end
   return ns.FormatPlural(players, L["Sharing: on, %d player found"],
     L["Sharing: on, %d players found"], L["Sharing: on, %d players found (few)"])
+end
+
+local function rosterStatusText(index)
+  if not DW.db.share then return L["off"] end
+  local channel = DW:PublicDiscoveryNames()[index]
+  if not channel then return L["Waiting for channel"] end
+  local active = DW:ChannelMembership(channel)
+  if active == nil then return L["Checking membership"] end
+  if not active then return L["Unavailable"] end
+  return DW:PublicRosterReadable(channel) and L["Readable"] or L["Waiting for roster"]
+end
+
+local function savedPeerStatusText()
+  if not DW.db.share then return L["Saved peers: off"] end
+  if DW:KnownDiscoveryPeer(DW.Now(), {}) then return L["Saved peers available"] end
+  return L["No eligible saved peers"]
+end
+
+local acceptedTransports = {
+  WHISPER = L["Whisper"], GUILD = L["Guild"], PARTY = L["Party"],
+  RAID = L["Raid"], INSTANCE_CHAT = L["Instance group"],
+}
+
+local function lastAcceptedScheduleText()
+  local stats = DW.shareTransportSession
+  if not (stats and stats.lastAcceptedPacketAt) then
+    return L["No schedules accepted this session"]
+  end
+  local age = math.max(0, math.floor(GetTime() - stats.lastAcceptedPacketAt))
+  local elapsed
+  if age < 60 then
+    elapsed = L["%d s ago"]:format(age)
+  elseif age < 3600 then
+    elapsed = L["%d min ago"]:format(math.floor(age / 60))
+  else
+    elapsed = L["%d h ago"]:format(math.floor(age / 3600))
+  end
+  if stats.lastAcceptedFromSavedPeer then
+    return L["Last schedule accepted: %s (after saved-peer fallback)"]:format(elapsed)
+  end
+  local transport = acceptedTransports[stats.lastAcceptedDistribution]
+  if transport then return L["Last schedule accepted: %s (%s)"]:format(elapsed, transport) end
+  return L["Last schedule accepted: %s"]:format(elapsed)
 end
 
 local function announcementSettings(isFlight, indent)
@@ -964,12 +1039,13 @@ local function buildSettings()
   iconGrid(L["Zeppelin dock icon:"], 1, "zeppelin", "zeppelinDockIcon",
     L["Changes the stationary timer icon at every zeppelin stop. Moving zeppelins keep their existing icons."], dockOn)
   slider(L["Dock Timer size"], 1,
-    function() return db.dockPinScale end, function(v)
-      db.dockPinScale = v
+    function() return db.dockPinScale * 0.22 end, function(v)
+      db.dockPinScale = v / 0.22
       DW:RefreshDockTimerSizes()
     end,
-    L["Sizes stationary boat and zeppelin timers and fixed tram entrance icons together. Minimum: 22 pixels. Boat and zeppelin countdown text follows the icon size."],
-    100, 150, 1, 22, dockOn)
+    L["Sets the normal boat and zeppelin Dock Timer icon size. Tram entrances keep their normal minimum size."],
+    14, 33, 0.22, 100, dockOn)
+  mapCountdownSize(L["Dock countdown text size"], 1, false, false, dockOn)
   note(L["Tram entrance icons always use the tram image. Their times appear only on hover."], 1)
   status(function()
     local text = favoriteText()
@@ -995,9 +1071,10 @@ local function buildSettings()
     L["Also shows each boat and zeppelin while it waits at a transport stop, with the time until it departs in gold. Underway, the time until it arrives is in white."],
     applyMapSettings, function() return db.pins end)
   slider(L["Transport icon size"], 1,
-    function() return db.transportIconScale end, function(v) db.transportIconScale = v end,
-    L["Changes the size of moving boat, zeppelin, and tram icons and their countdown text on the World Map. Dock Timers are not affected."],
-    50, 150, 1, nil, function() return db.pins end)
+    function() return db.transportIconScale * 0.36 end, function(v) db.transportIconScale = v / 0.36 end,
+    L["Sizes moving boat and zeppelin icons in pixels on a full-size World Map. Moving trams keep their existing minimum."],
+    14, 54, 0.36, 100, function() return db.pins end)
+  mapCountdownSize(L["Transport countdown text size"], 1, true, false, function() return db.pins end)
 
   section(L["Route lines"])
   note(L["The colored lines showing where each boat and zeppelin travels."])
@@ -1051,16 +1128,16 @@ local function buildSettings()
     function() return db.mapList.scale ~= false end, function(v) db.mapList.scale = v end,
     L["Makes the timer box grow and shrink along with the World Map window."], applyMapSettings, boxOn)
 
-  section(L["Map icons and countdowns"])
-  checkbox(L["Resize map icons and countdowns with the map"], 0,
+  section(L["Map icon scaling"])
+  checkbox(L["Resize map icons with the map"], 0,
     function() return db.mapPinAutoScale ~= false end, function(v) db.mapPinAutoScale = v end,
-    L["Resizes icons and countdowns with the World Map. Dock Timers and tram entrance markers never shrink below 22 pixels."], applyMapSettings)
+    L["Resizes icons with the World Map. Dock Timer icons keep their selected minimum size. Countdown text uses its own size."], applyMapSettings)
 
   section(L["World Map timer box appearance"], "mapWindow")
   appearance("mapWindow", 0.75)
   section(L["Map boat, zeppelin and clock text appearance"], "mapLabel")
   appearance("mapLabel", nil,
-    L["Controls countdown text beneath boats, zeppelins and Dock Timers on the World Map. These settings are separate from the floating window. Label size also follows transport icon scaling."])
+    L["Choose the shared font and outline for map countdowns, and a default text size for markers without a separate size set."])
 
   buildPage = "travel"
   section(L["While aboard"], "eta")
@@ -1077,7 +1154,7 @@ local function buildSettings()
     local announceOn = function() return db.dockAnnounce == true end
     checkbox(L["Show boat arrival announcement buttons"], 0,
       announceOn, function(v) db.dockAnnounce = v end,
-      L["Show a click-to-post button for each nearby boat at the dock."])
+      L["Show announcement buttons at the dock and for your next arrival while aboard a moving boat."])
     announcementSettings(false, 1)
     checkbox(L["Lock boat announcement buttons"], 1,
       function() return db.dockAnnounceLocked ~= false end, function(v) DW:SetDockAnnounceLocked(v) end,
@@ -1117,7 +1194,20 @@ local function buildSettings()
     function() return db.channelConnectionMessages end, function(v) db.channelConnectionMessages = v end,
     L["Prints one message in chat when DockWatch confirms a connection to its sharing channel. Off by default. Turning this off only hides the message; schedule sharing still works. Channel membership does not confirm that other players received your schedules. No sound or on-screen alert is played."])
 
+  section(L["Sharing status"])
+  status(function() return L["Primary roster: %s"]:format(rosterStatusText(1)) end)
+  status(function() return L["Backup roster: %s"]:format(rosterStatusText(2)) end)
+  status(savedPeerStatusText)
+  status(lastAcceptedScheduleText)
+
   section(L["Troubleshooting"])
+  if DW.SetupRateLimitWarningFilter then
+    checkbox(L["Hide 'You're doing that too fast' on-screen"], 0,
+      function() return db.hideRateLimitWarning == true end,
+      function(v) db.hideRateLimitWarning = v end,
+      nil, function() DW:SetupRateLimitWarningFilter() end)
+    note(L["This only hides the red message. The cause is still being worked on."], 1)
+  end
   status(function() return L["DockWatch version: %s"]:format(DW.VERSION or "?") end)
   status(function() return L["Built-in data version: %s"]:format(DW.BUILTIN_VERSION or "?") end)
   status(sharingText)
@@ -1140,6 +1230,83 @@ local function buildSettings()
   checkbox(L["Ask for a description before opening a bug report"], 0,
     function() return db.askReportDescription ~= false end, function(v) db.askReportDescription = v end)
   buttonItem("Report a Bug",210,0,function() DW:OpenBugReport() end)
+
+  if Seasonal then
+    buildPage = "seasonal"
+    section(L["Winter Veil"]).season = "winterVeil"
+    local function applySeasonal() Seasonal:Update() end
+    checkbox(L["Winter Veil frame artwork"], 0,
+      function() return db.winterVeilArtwork ~= false end, function(v) db.winterVeilArtwork = v end,
+      L["Decorate the settings window for Winter Veil."], applySeasonal)
+    checkbox(L["Sleigh bells on flights"], 0,
+      function() return db.winterVeilBells == true end, function(v) db.winterVeilBells = v end,
+      L["Play sleigh bells during taxi flights."], applySeasonal)
+    slider(L["Bells volume"], 0, function() return ns.WinterVeil:GetVolume() end,
+      function(v) db.winterVeilVolume = v end,
+      L["Adjust only the sleigh bells. A playing chime restarts at the new volume."],
+      0, 100, 0.15, nil, nil, function() Seasonal:Update() end, function() ns.WinterVeil:PlaySample() end)
+    segmented(L["Play bells for"], 0,
+      { { 15, L["15 sec"] }, { 30, L["30 sec"] }, { 60, L["1 min"] }, { 0, L["Continuous"] } },
+      function() return ns.WinterVeil:GetPlaybackSeconds() end,
+      function(v) db.winterVeilPlaybackSeconds = v; Seasonal:Update() end,
+      L["Play bells from takeoff for the selected time, up to landing."])
+
+    checkbox(L["Snow while flying"], 0,
+      function() return db.winterVeilSnow ~= false end, function(v) db.winterVeilSnow = v end,
+      nil, applySeasonal)
+
+    section(L["New Year"]).season = "newYear"
+    checkbox(L["Show New Year banner"], 0,
+      function() return db.newYearBanner ~= false end, function(v) db.newYearBanner = v end,
+      nil, ns.NewYear.RefreshBanner)
+    checkbox(L["Fireworks when taking off"], 0,
+      function() return db.newYearFireworks ~= false end, function(v) db.newYearFireworks = v end,
+      nil, function() if db.newYearFireworks == false then ns.NewYear.StopShow() end end)
+    checkbox(L["Fireworks sound"], 0,
+      function() return db.newYearFireworksSound ~= false end, function(v) db.newYearFireworksSound = v end,
+      nil, function() if db.newYearFireworksSound == false then ns.NewYear.StopShow() end end)
+
+    if ns.HolidayIcons then
+      section(L["Holiday map icons"], "holidayDock").available = function() return Seasonal:IsHolidayIconWindow() end
+      local function refreshHolidayIcons()
+        DW:RefreshHolidayMapPins()
+        Config.RefreshPreviews()
+      end
+      checkbox(L["Show holiday map icons"], 0,
+        function() return db.holidayMapIcons ~= false end, function(v) db.holidayMapIcons = v end,
+        L["From December 25 through January 1, a standalone Santa hat replaces boat and zeppelin Dock Timer icons."],
+        refreshHolidayIcons)
+      local icons = ns.HolidayIcons
+      local function hatsOn() return db.holidayMapIcons ~= false end
+      slider(L["Santa hat size at docks"], 0,
+        function() return icons:DockSize() / 100 end,
+        function(v) db.holidayDockSize = math.floor(v * 100 + 0.5) end,
+        L["Sizes only the Santa hat at boat and zeppelin stops."], 14, 33, 0.22, 100, hatsOn, refreshHolidayIcons)
+      mapCountdownSize(L["Santa hat countdown text size"], 0, false, true, hatsOn)
+      buttonItem(L["Reset holiday map icons"], 230, 0, function()
+        db.holidayMapIcons, db.holidayDockSize, db.holidayDockCountdownSize = nil, nil, nil
+        refreshHolidayIcons()
+        Config.Refresh()
+      end)
+      section(L["Holiday moving transports"], "holidayMoving").available = function() return Seasonal:IsHolidayIconWindow() end
+      local function sleighOn() return db.holidaySleighIcons ~= false end
+      checkbox(L["Show Santa's sleigh on moving transports"], 0,
+        sleighOn, function(v) db.holidaySleighIcons = v end,
+        L["From December 25 through January 1, Santa's sleigh replaces moving boat and zeppelin icons and follows their direction."],
+        refreshHolidayIcons)
+      slider(L["Santa's sleigh size"], 0,
+        function() return icons:SleighSize() / 100 end,
+        function(v) db.holidaySleighSize = math.floor(v * 100 + 0.5) end,
+        L["Sizes only the holiday sleigh on moving boats and zeppelins."], 14, 54, 0.36, 100, sleighOn, refreshHolidayIcons)
+      mapCountdownSize(L["Sleigh countdown text size"], 0, true, true, sleighOn)
+      buttonItem(L["Reset holiday moving transports"], 250, 0, function()
+        db.holidaySleighIcons, db.holidaySleighSize, db.holidaySleighCountdownSize = nil, nil, nil
+        refreshHolidayIcons()
+        Config.Refresh()
+      end)
+    end
+
+  end
   buildSection = nil
 end
 
@@ -1153,6 +1320,7 @@ local PAGE_PREVIEWS = {
   map = { "dock", "moving", "mapWindow", "mapLabel" },
   travel = { "boatChat", "flightChat", "eta", "alert" },
   support = { "network" },
+  seasonal = { "holidayDock", "holidayMoving" },
 }
 
 local function card(kind, caption, side)
@@ -1257,12 +1425,17 @@ end
 
 -- dock timers and moving transports, as in the previous mapAppearancePreview
 local function mapPinCard(kind)
-  local c = card(kind, kind == "dock" and L["Dock Timers"] or L["Moving transports and route lines"])
-  local height = kind == "moving" and 150 or 120
+  local holidayDock, holidayMoving = kind == "holidayDock", kind == "holidayMoving"
+  local seasonal = holidayDock or holidayMoving
+  local moving = kind == "moving" or holidayMoving
+  local c = card(kind, holidayDock and L["Holiday Dock Timers"] or holidayMoving and L["Holiday moving transports"]
+    or moving and L["Moving transports and route lines"] or L["Dock Timers"])
+  if seasonal then c.available = function() return Seasonal:IsHolidayIconWindow() end end
+  local height = moving and 150 or 120
   local cv = checker(c, CANVAS_W, height)
   cv:SetPoint("TOPLEFT", 6, -28)
   local rows = {}
-  if kind == "moving" then
+  if moving then
     for i, color in ipairs({ { 1, 0.2, 0.2 }, { 0.2, 0.5, 1 }, { 1, 0.85, 0.2 } }) do
       local line = cv:CreateTexture(nil, "ARTWORK")
       line:SetColorTexture(color[1], color[2], color[3], 1)
@@ -1272,14 +1445,14 @@ local function mapPinCard(kind)
       rows[i] = line
     end
   end
-  local specs = kind == "moving" and {
-    { texture = ICON_SHIP, caption = L["Moving boat"] },
-    { texture = ICON_ZEPPELIN, caption = L["Moving zeppelin"] },
+  local specs = moving and {
+    { texture = ICON_SHIP, movingVehicle = "ship", headingX = 1, caption = L["Moving boat"] },
+    { texture = ICON_ZEPPELIN, movingVehicle = "zeppelin", headingX = -1, caption = L["Moving zeppelin"] },
   } or {
     { vehicle = "ship", caption = L["Boat dock timer"] },
     { vehicle = "zeppelin", caption = L["Zeppelin dock timer"] },
-    { vehicle = "tram", caption = L["Tram entrance"] },
   }
+  if kind == "dock" then specs[#specs + 1] = { vehicle = "tram", caption = L["Tram entrance"] } end
   local samples = {}
   for i, spec in ipairs(specs) do
     local holder = CreateFrame("Frame", nil, cv)
@@ -1300,14 +1473,14 @@ local function mapPinCard(kind)
     samples[i] = { holder = holder, icon = icon, text = text, spec = spec }
   end
   local toggle
-  if kind == "dock" then
+  if not moving then
     toggle = flatButton(c, L["Preview smaller World Map"], CANVAS_W, 22, 12)
     toggle:SetPoint("TOPLEFT", cv, "BOTTOMLEFT", 0, -6)
     toggle:SetScript("OnClick", function()
       smallMap = not smallMap
       Config.RefreshPreviews()
     end)
-    tip(toggle, L["Preview smaller World Map"], L["Preview only: simulates a smaller map. Dock Timers never shrink below 22 pixels."])
+    tip(toggle, L["Preview smaller World Map"], L["Preview only: simulates a smaller map."])
   end
   c:SetHeight(28 + height + (toggle and 34 or 6))
   function c.refresh()
@@ -1315,12 +1488,24 @@ local function mapPinCard(kind)
     local mapScale = smallMap and db.mapPinAutoScale ~= false and 0.65 or 1
     for _, sample in ipairs(samples) do
       local vehicle = sample.spec.vehicle
-      local scale = vehicle and DW:DockTimerScale(mapScale)
-        or math.max(0.5, math.min(1.5, tonumber(db.transportIconScale) or 1)) * mapScale
+      local holiday = holidayDock and ns.HolidayIcons:AppliesTo(vehicle)
+      local sleigh = holidayMoving and ns.HolidayIcons:UsesSleigh(sample.spec.movingVehicle)
+      local scale = holiday and ns.HolidayIcons:DockSize(mapScale) / 22
+        or sleigh and ns.HolidayIcons:SleighSize(mapScale) / 36
+        or vehicle and DW:DockTimerScale(mapScale, vehicle == "tram") or DW:TransportIconScale(mapScale)
       local size = (vehicle and 22 or 36) * scale
       sample.holder:SetSize(size, size)
-      if vehicle then DW:StyleDockTimerIcon(sample.holder, sample.icon, DW:DockTimerStyle(vehicle), size) end
-      DW:StyleWindowText(sample.text, "mapLabel", scale)
+      if vehicle then
+        DW:StyleDockTimerIcon(sample.holder, sample.icon,
+          holiday and ns.HolidayIcons.style or DW:DockTimerStyle(vehicle), size)
+      elseif holidayMoving then
+        local texture, tilt = sample.spec.texture, 0
+        if sleigh then texture, tilt = ns.HolidayIcons:SleighDirection(sample.spec.headingX, 0) end
+        sample.icon:SetTexture(texture)
+        if sample.icon.SetRotation then sample.icon:SetRotation(tilt) end
+      end
+      local countdownSize = DW:MapCountdownSize(not vehicle, holiday or sleigh)
+      DW:StyleWindowText(sample.text, "mapLabel", nil, countdownSize)
       sample.holder:SetAlpha((vehicle and db.dockPins == false or not vehicle and db.pins == false) and 0.35 or 1)
     end
     for _, line in ipairs(rows) do
@@ -1693,7 +1878,7 @@ local function networkCard()
     off:SetText(db.share and (#peers == 0 and L["No DockWatch users heard from yet"] or "") or L["Sharing is off"])
     stats[1].k:SetText(sharingText())
     stats[1].v:SetText("")
-    stats[2].k:SetText(L["DockWatch users heard from (7 days)"])
+    stats[2].k:SetText(L["DockWatch users heard from (14 days)"])
     stats[2].v:SetText(tostring(#peers))
     stats[3].k:SetText(L["Heard from in the last hour"])
     stats[3].v:SetText(tostring(lastHour))
@@ -1722,7 +1907,7 @@ function Config.RefreshPreviews()
   local y = -12
   for _, k in ipairs(keys) do
     local c = cards[k]
-    if c then
+    if c and (not c.available or c.available()) then
       c.refresh()
       c:ClearAllPoints()
       c:SetPoint("TOPLEFT", Config.stageChild, "TOPLEFT", 12, y)
@@ -1932,6 +2117,12 @@ local navButtons = {}
 
 local function updateNav()
   for key, b in pairs(navButtons) do
+    if key == "seasonal" then
+      local icon, subtitle = seasonalPage()
+      b.icon:SetTexture(icon)
+      b.subtitle:SetText(subtitle)
+      b:SetShown(Seasonal:IsPageAvailable())
+    end
     local on = Config.query == "" and key == Config.page
     b.indicator:SetShown(on)
     b:SetBackdropBorderColor(rgb(on and C.brass or C.rule))
@@ -1949,6 +2140,13 @@ end
 function Config.layout()
   local f = Config.frame
   if not f then return end
+  local season = Seasonal and Seasonal:GetSeason()
+  local seasonalAvailable = Seasonal and Seasonal:IsPageAvailable()
+  if Config.page == "seasonal" and not seasonalAvailable then Config.page = "display" end
+  local function sectionAvailable(sec)
+    if sec.available and not sec.available() then return false end
+    return sec.page ~= "seasonal" or (seasonalAvailable and (not sec.season or sec.season == season))
+  end
   local content, scroll = Config.content, Config.scroll
   local W = scroll:GetWidth()
   if not W or W < 100 then W = FRAME_W - NAV_W - STAGE_W - 12 end
@@ -1956,23 +2154,27 @@ function Config.layout()
   local q = Config.query
   for _, it in ipairs(items) do it.vis = false end
   if q == "" then
-    for _, it in ipairs(items) do it.vis = it.page == Config.page end
+    for _, it in ipairs(items) do it.vis = it.page == Config.page and sectionAvailable(it.section or it) end
   else
     for _, sec in ipairs(sections) do
-      local hit = sec.search:find(q, 1, true)
-      local any = false
-      for _, child in ipairs(sec.children) do
-        if hit or (child.search ~= "" and child.search:find(q, 1, true)) then
-          child.vis = true
-          any = true
+      if sectionAvailable(sec) then
+        local hit = sec.search:find(q, 1, true)
+        local any = false
+        for _, child in ipairs(sec.children) do
+          if hit or (child.search ~= "" and child.search:find(q, 1, true)) then
+            child.vis = true
+            any = true
+          end
         end
+        sec.item.vis = any
       end
-      sec.item.vis = any
     end
   end
   local page = pageInfo(Config.page)
+  local subtitle = page.sub
+  if page.key == "seasonal" then subtitle = select(2, seasonalPage()) end
   Config.pageTitle:SetText(q == "" and page.name or L["Search results"])
-  Config.pageSub:SetText(q == "" and page.sub or L["Settings matching \"%s\" on every page"]:format(q))
+  Config.pageSub:SetText(q == "" and subtitle or L["Settings matching \"%s\" on every page"]:format(q))
   Config.pageTitle:ClearAllPoints()
   Config.pageTitle:SetPoint("TOPLEFT", content, "TOPLEFT", 24, -18)
   Config.pageSub:ClearAllPoints()
@@ -2106,13 +2308,24 @@ local function buildTitleBar(f)
   search:SetAutoFocus(false)
   search:SetFont(menuFontPath(), 12, "")
   search:SetTextColor(rgb(C.text))
-  search:SetTextInsets(8, 8, 0, 0)
+  search:SetTextInsets(8, 28, 0, 0)
+  local clearSearch = flatButton(search, "X", 20, 20, 11)
+  clearSearch:SetPoint("RIGHT", -3, 0)
+  clearSearch:Hide()
+  clearSearch:SetScript("OnClick", function()
+    GameTooltip_Hide()
+    search:SetText("")
+    search:SetFocus()
+  end)
+  tip(clearSearch, L["Clear search"], "")
   local placeholder = label(search, 12, C.muted)
   placeholder:SetPoint("LEFT", 8, 0)
   placeholder:SetText(L["Search settings..."])
   search:SetScript("OnTextChanged", function(self)
-    local text = (self:GetText() or ""):lower():gsub("^%s+", ""):gsub("%s+$", "")
-    placeholder:SetShown((self:GetText() or "") == "" and not self:HasFocus())
+    local raw = self:GetText() or ""
+    local text = raw:lower():gsub("^%s+", ""):gsub("%s+$", "")
+    clearSearch:SetShown(raw ~= "")
+    placeholder:SetShown(raw == "" and not self:HasFocus())
     if text ~= Config.query then
       Config.query = text
       closePopup()
@@ -2138,6 +2351,7 @@ local function buildTitleBar(f)
   fontLabel:SetPoint("RIGHT", fontButton, "LEFT", -8, 0)
   fontLabel:SetText(L["Menu font"])
   Config.fontButton = fontButton
+  return icon
 end
 
 local function buildStrip(f)
@@ -2250,6 +2464,7 @@ local function buildNav(f)
     b.indicator:SetPoint("BOTTOMLEFT", 1, 1)
     local icon = b:CreateTexture(nil, "ARTWORK")
     icon:SetTexture(page.icon)
+    b.icon = icon
     if page.trim then icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) end
     icon:SetSize(28, 28)
     icon:SetPoint("LEFT", 12, 0)
@@ -2259,7 +2474,8 @@ local function buildNav(f)
     local sub = label(b, 10, C.muted)
     sub:SetPoint("TOPLEFT", b.title, "BOTTOMLEFT", 0, -3)
     sub:SetPoint("RIGHT", -6, 0)
-    sub:SetText(page.sub)
+    sub:SetText(page.sub or "")
+    b.subtitle = sub
     b:SetScript("OnClick", function() selectPage(page.key) end)
     b:SetScript("OnEnter", function(self) self:SetBackdropBorderColor(rgb(C.brassHi)) end)
     b:SetScript("OnLeave", function() updateNav() end)
@@ -2379,6 +2595,10 @@ local function buildStage(f)
   end
   mapPinCard("dock")
   mapPinCard("moving")
+  if ns.HolidayIcons then
+    mapPinCard("holidayDock")
+    mapPinCard("holidayMoving")
+  end
   displayCard("mapWindow", L["World Map timer box"], "mapWindow", 0.75)
   displayCard("mapLabel", L["Map boat, zeppelin and clock text"], "mapLabel")
   displayCard("window", L["Floating window"], "window", 0.7)
@@ -2407,12 +2627,17 @@ local function build()
   Config.frame = f
   if UISpecialFrames then table.insert(UISpecialFrames, FRAME_NAME) end -- Escape closes it
 
-  buildTitleBar(f)
+  local clock = buildTitleBar(f)
   buildStrip(f)
   buildNav(f)
   buildCenter(f)
   buildStage(f)
   buildSettings()
+  if Seasonal then
+    ns.WinterVeilDecor.Attach(f, clock, TITLE_H)
+    ns.NewYear.Attach(f)
+    Seasonal:SetRefreshCallback(Config.Refresh)
+  end
 
   local function applyPendingSlider()
     if not Config.pendingSliderApply then return end
@@ -2449,7 +2674,8 @@ local function build()
   f:SetScript("OnHide", function()
     applyPendingSlider()
     closePopup()
-    if Config.search then Config.search:ClearFocus() end
+    Config.search:ClearFocus()
+    Config.search:SetText("")
   end)
   if hooksecurefunc then
     hooksecurefunc(DW, "ApplySettings", function() Config.RefreshPreviews() end)
@@ -2524,7 +2750,16 @@ end
 
 function DW:OptionsHeight() return Config.contentHeight or 0 end -- for testing
 
--- /dw options, the minimap button and the LDB object all call this
+-- /dw options and the minimap button always open the settings window.
 function DW:OpenOptions()
   Config.Show()
+end
+
+function DW:ToggleOptions()
+  local frame = Config.frame
+  if frame and frame:IsShown() then
+    frame:Hide()
+  else
+    self:OpenOptions()
+  end
 end

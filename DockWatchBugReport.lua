@@ -330,10 +330,12 @@ local function shareLines(lines)
       if cooldown then lines[#lines]=lines[#lines].." | next request in "..cooldown.." s" end
       local joins, losses = DW:PublicChannelHistory(channel)
       for _, join in ipairs(joins) do
+        local membership = join.unreadableAtTimeout and " | membership unavailable at timeout"
+          or (join.unreadable and " | unreadable seen" or "")
         lines[#lines+1]=("  Join %.2f | %s | API %s | notice %s +%s | active +%s | roster +%s | %s%s"):format(
           join.at, join.trigger, value(join.result), join.notice or "-", number(join.noticeAt,"%.2f"),
           number(join.active,"%.2f"), number(join.roster,"%.2f"), join.outcome or "pending",
-          (join.unreadable and " | unreadable seen" or "")..(join.worldChanged and " | world transition" or ""))
+          membership..(join.worldChanged and " | world transition" or ""))
       end
       for _, loss in ipairs(losses) do lines[#lines+1]="  Loss "..loss end
       local snap = read(DW.ChannelSnapshot,DW,channel)
@@ -404,6 +406,7 @@ local function shareLines(lines)
   lines[#lines+1]="Join checks: readiness "..flag(read(DW.ChannelJoinSettled,DW,GetTime()))
     .." | at channel limit "..flag(read(DW.DevChannelAtCapacity,DW))
     .." | messaging lockdown "..flag(C_ChatInfo and read(C_ChatInfo.InChatMessagingLockdown))
+  lines[#lines+1]="Known-peer fallback queries this session: "..number(DW.knownPeerQueries or 0)
   lines[#lines+1]="WoW outgoing addon restriction flag: "..flag(C_ChatInfo and read(C_ChatInfo.AreOutgoingAddonChatMessagesRestricted))
   local join=DW.channelJoinDiag
   if join and join.joinStarted then

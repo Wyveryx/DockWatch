@@ -6,6 +6,7 @@ local ADDON, ns = ...
 if ns.DISABLED then return end
 local DW = ns.DW
 local L = ns.L
+local HolidayIcons = ns.HolidayIcons
 local DOCK_ICON = "Interface\\Icons\\INV_Misc_PocketWatch_01"
 local TRAM_ICON = "Interface\\Icons\\INV_Misc_Spyglass_02" -- the Deeprun Tram
 local MEDIA = "Interface\\AddOns\\" .. ADDON .. "\\Media\\" -- follows the folder (DockWatchDev too)
@@ -54,15 +55,19 @@ local function mapVisualScale()
 end
 
 -- User marker scales compose with OpenMap's zoom-dependent visual scale.
--- Countdown text follows its icon; dock fan-out pointers use only map scale.
-local function pinVisualScale(kind, mapScale)
+-- Icon sizing is independent of countdown text; fan-out uses map scale.
+local function pinVisualScale(p, mapScale)
   local scale = mapScale or mapVisualScale()
-  if kind == "dock" or kind == "tramEntrance" then
-    scale = DW:DockTimerScale(scale)
-  else
-    scale = scale * math.max(0.5, math.min(1.5, tonumber(DW.db.transportIconScale) or 1))
+  if HolidayIcons:AppliesTo(p.timerVehicle) then
+    return HolidayIcons:DockSize(scale) / p.baseSize
   end
-  return scale
+  if p.timerVehicle then
+    return DW:DockTimerScale(scale, p.timerVehicle == "tram")
+  end
+  if HolidayIcons:UsesSleigh(p.movingVehicle) then
+    return HolidayIcons:SleighSize(scale) / p.baseSize
+  end
+  return DW:TransportIconScale(scale, not p.movingVehicle)
 end
 local function mapKind(mapID)
   local m = mapKinds[mapID]
@@ -366,17 +371,57 @@ end
 
 -- Compare the actual settings so pooled and newly created vehicle pins always
 -- pick up the selected font, even when no options-change revision was recorded.
-function DW:StyleMapCountdown(pin, visual)
+function DW:MapCountdownSize(moving, seasonal)
+  local normalKey = moving and "mapMovingCountdownSize" or "mapDockCountdownSize"
+  local holidayKey = moving and "holidaySleighCountdownSize" or "holidayDockCountdownSize"
+  local key = seasonal and holidayKey or normalKey
+  local db = self.db
+  local size = tonumber(db[key]) or tonumber(db[normalKey]) or tonumber(db.mapLabelFontSize) or 13
+  return math.floor(math.max(8, math.min(24, size)) + 0.5), key
+end
+
+function DW:StyleMapCountdown(pin)
   local settings = self.db
-  if pin.labelScale ~= visual or pin.countdownFont ~= settings.mapLabelFont
-      or pin.countdownSize ~= settings.mapLabelFontSize
+  local holiday = HolidayIcons:AppliesTo(pin.timerVehicle) or HolidayIcons:UsesSleigh(pin.movingVehicle)
+  local size = self:MapCountdownSize(not pin.timerVehicle, holiday)
+  if pin.countdownFont ~= settings.mapLabelFont
+      or pin.countdownSize ~= size
       or pin.countdownOutline ~= settings.mapLabelOutline then
-    self:StyleWindowText(pin.label, "mapLabel", visual)
-    pin.labelScale = visual
+    self:StyleWindowText(pin.label, "mapLabel", nil, size)
     pin.countdownFont = settings.mapLabelFont
-    pin.countdownSize = settings.mapLabelFontSize
+    pin.countdownSize = size
     pin.countdownOutline = settings.mapLabelOutline
   end
+end
+
+local function styleMovingIcon(p)
+  local texture, rotation = p.normalTexture, 0
+  if HolidayIcons:UsesSleigh(p.movingVehicle) then
+    texture, rotation, p.sleighLeft = HolidayIcons:SleighDirection(p.travelDX, p.travelDY, p.sleighLeft)
+  elseif p.travelDX then
+    rotation = math.atan2(-p.travelDY, p.travelDX) + math.pi / 2
+  end
+  if p.appliedTexture ~= texture then
+    p.appliedTexture, p.appliedRotation = texture, nil
+    if p.normalTrim then p.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) else p.icon:SetTexCoord(0, 1, 0, 1) end
+    if not p.icon:SetTexture(texture) then p.icon:SetColorTexture(0.2, 0.8, 1) end
+    if p.dockTimerOutline then for _, outline in ipairs(p.dockTimerOutline) do outline:Hide() end end
+  end
+  if p.icon.SetRotation and p.appliedRotation ~= rotation then
+    p.icon:SetRotation(rotation)
+    p.appliedRotation = rotation
+  end
+end
+
+local function stylePinIcon(p, size)
+  if not p.timerVehicle then return styleMovingIcon(p) end
+  local style = HolidayIcons:AppliesTo(p.timerVehicle) and HolidayIcons.style or DW:DockTimerStyle(p.timerVehicle)
+  DW:StyleDockTimerIcon(p, p.icon, style, size)
+end
+
+local function setMovingHeading(p, dx, dy)
+  p.travelDX, p.travelDY = dx, dy
+  styleMovingIcon(p)
 end
 
 local function stylePinSize(p, visual)
@@ -388,9 +433,9 @@ local function stylePinSize(p, visual)
     p.glowScale = visual
     if p.glow then p.glow:SetSize(18 * visual, 18 * visual) end
   end
-  if p.timerStyle then DW:StyleDockTimerIcon(p, p.icon, p.timerStyle, size) end
+  stylePinIcon(p, size)
   -- Each icon and its countdown are one visual marker.
-  DW:StyleMapCountdown(p, visual)
+  DW:StyleMapCountdown(p)
 end
 
 local function getPin()
@@ -436,10 +481,10 @@ local function pinLook(kind, r)
   local d = r.docks[r.a]
   if d and DW:IsMultiInstance(d.i) then return TRAM_ICON, TRAM_SIZE, true end
   local e = DW:Builtin(r)
-  if e and e.vehicle == "ship" then return SHIP_ICON, BOAT_SIZE, false end
-  if e and e.vehicle == "zeppelin" then return ZEPP_ICON, BOAT_SIZE, false end
-  if DW:RouteFaction(r) == "Horde" then return ZEPP_ICON, BOAT_SIZE, false end
-  return SHIP_ICON, BOAT_SIZE, false
+  if e and e.vehicle == "ship" then return SHIP_ICON, BOAT_SIZE, false, "ship" end
+  if e and e.vehicle == "zeppelin" then return ZEPP_ICON, BOAT_SIZE, false, "zeppelin" end
+  if DW:RouteFaction(r) == "Horde" then return ZEPP_ICON, BOAT_SIZE, false, "zeppelin" end
+  return SHIP_ICON, BOAT_SIZE, false, "ship"
 end
 
 -- set a pin's countdown; the text is only rebuilt when the second shown
@@ -485,24 +530,21 @@ local function addPin(kind, r, from, entrance, mapScale)
   -- so a boat waiting at its dock never covers the clock or its tooltip.
   -- Set from the overlay's level every time, so it never creeps upward.
   if kind == "dock" then p:SetFrameLevel(overlay:GetFrameLevel() + 12) end
-  local style = stationary and DW:DockTimerStyle(entrance and "tram" or DW:DockTimerVehicle(r))
-  local tex, size, trim
-  if style then tex, size, trim = style.texture, DOCK_SIZE, style.trim else tex, size, trim = pinLook(kind, r) end
-  p.timerStyle = style
-  p.baseSize = size
-  local visual = pinVisualScale(kind, mapScale)
-  DW:StyleMapCountdown(p, visual)
-  p:SetSize(size * visual, size * visual)
+  p.timerVehicle, p.movingVehicle, p.appliedTexture = nil, nil, nil
+  p.travelDX, p.travelDY, p.sleighLeft, p.appliedRotation = nil, nil, nil, nil
+  if stationary then
+    p.timerVehicle, p.baseSize = entrance and "tram" or DW:DockTimerVehicle(r), DOCK_SIZE
+  else
+    p.normalTexture, p.baseSize, p.normalTrim, p.movingVehicle = pinLook(kind, r)
+  end
+  local visual = pinVisualScale(p, mapScale)
+  DW:StyleMapCountdown(p)
+  local size = p.baseSize * visual
+  p:SetSize(size, size)
   p.shownS, p.shownGold = nil, nil
   p.label:SetTextColor(1, 1, 1)
   p.label:Show() -- (a reused pin may have had its countdown hidden)
-  if style then
-    DW:StyleDockTimerIcon(p, p.icon, style, size * visual)
-  else
-    if trim then p.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92) else p.icon:SetTexCoord(0, 1, 0, 1) end
-    if not p.icon:SetTexture(tex) then p.icon:SetColorTexture(0.2, 0.8, 1) end
-    if p.dockTimerOutline then for _, outline in ipairs(p.dockTimerOutline) do outline:Hide() end end
-  end
+  stylePinIcon(p, size)
   if entrance then p.label:Hide() end
   if kind == "dock" then p.glowScale = visual end
   if p.glow then p.glow:SetSize(18 * visual, 18 * visual) end
@@ -818,7 +860,7 @@ local function update(refreshDepartures)
           else
             setLabel(p, (r.dur[from] or e) - e, false, mapDepartureInfo(DW, r, from, now).approximate) -- white: time until it arrives
           end
-          -- point the icon the way it's going (the art faces down)
+          -- Project the route heading into the map's own pixel coordinates.
           local ahead = path[#path][1]
           local e1, e2 = e, math.min(e + 1.5, ahead)
           if e2 - e1 < 0.5 then e1 = math.max(0, e2 - 1.5) end
@@ -827,7 +869,7 @@ local function update(refreshDepartures)
           if x1 and x2 and p.icon.SetRotation then
             local dx, dy = (x2 - x1) * W, (y2 - y1) * H
             if dx * dx + dy * dy > 0.25 then
-              p.icon:SetRotation(math.atan2(-dy, dx) + math.pi / 2)
+              setMovingHeading(p, dx, dy)
             end
           end
         end
@@ -2167,7 +2209,7 @@ local function init()
       lastStyledScale = mapScale
       local styleStarted = stats and debugprofilestop()
       for _, p in ipairs(active) do
-        local visual = pinVisualScale(p.kind, mapScale)
+        local visual = pinVisualScale(p, mapScale)
         stylePinSize(p, visual)
         if p.ptr and p.pointerScale ~= mapScale then
           p.pointerScale = mapScale
@@ -2234,14 +2276,19 @@ function DW:RefreshDockTimerSizes()
   local scale = mapVisualScale()
   for _, pin in ipairs(active) do
     if pin.kind == "dock" or pin.kind == "tramEntrance" then
-      stylePinSize(pin, pinVisualScale(pin.kind, scale))
+      stylePinSize(pin, pinVisualScale(pin, scale))
     end
   end
 end
 
+function DW:RefreshHolidayMapPins()
+  local scale = mapVisualScale()
+  for _, pin in ipairs(active) do stylePinSize(pin, pinVisualScale(pin, scale)) end
+end
+
 function DW:RefreshMap()
   for _, pin in ipairs(active) do
-    self:StyleMapCountdown(pin, pinVisualScale(pin.kind))
+    self:StyleMapCountdown(pin)
   end
   DW.dirty = true
 end

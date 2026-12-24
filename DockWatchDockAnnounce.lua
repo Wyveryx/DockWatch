@@ -104,6 +104,14 @@ local function boatLine(row, now)
   return DW:BoatAnnouncementText(row.to, arrival.arrivesAt-now, approximate)
 end
 
+local function underwayRow(rows, now)
+  if #rows ~= 1 or not DW:IsUnderwayForAnnouncement() then return end
+  local row = rows[1]
+  if not (row.riding and not row.arrived and row.arr and row.arr > now and row.to) then return end
+  local route = DW.db.routes[row.key]
+  if route and DW:DockTimerVehicle(route) == "ship" then return row end
+end
+
 function DW:BoatAnnouncementPreview()
   for _, route in ipairs(self.BUILTIN_PATHS or {}) do
     if route.id == "bootybay-ratchet" then return L["Ratchet"], route.base.ab, route.base.wa end
@@ -113,13 +121,22 @@ end
 
 local function sendAnnouncement(button)
   if button.arrivalDragged then return end
-  if not DW.db.dockAnnounce or DW:IsRiding() or DW:FlightRow() then return end
-  local text
-  -- Recheck at click time in case the player stepped away between display updates.
-  for _, row in ipairs(DW:NearbyRows(false, true)) do
-    if row.key == button.routeKey and row.from == button.from and eligible(row) then
-      text = boatLine(row, DW.Now())
-      break
+  if not DW.db.dockAnnounce or DW:FlightRow() then return end
+  local now, text = DW.Now(), nil
+  -- Recheck the route and the ETA at click time.
+  if button.underway then
+    local row = underwayRow(DW:RideRows(), now)
+    if row and row.key == button.routeKey and row.from == button.from then
+      local template = DW.db.dockAnnounceStyle == "short" and L["Boat to %s arrives in about %s."]
+        or L["We're arriving at %s in about %s."]
+      text = template:format(row.to, DW.fmt(row.arr - now))
+    end
+  elseif not DW:IsRiding() then
+    for _, row in ipairs(DW:NearbyRows(false, true)) do
+      if row.key == button.routeKey and row.from == button.from and eligible(row) then
+        text = boatLine(row, now)
+        break
+      end
     end
   end
   if not text then return end
@@ -215,23 +232,26 @@ local function makeButton(index)
   return b
 end
 
-function DW:UpdateDockAnnounce(rows, atDock, now)
+function DW:UpdateDockAnnounce(rows, atDock, now, rideRows)
   if panel and self.db.dockAnnounceLocked ~= false then stopMoving() end
-  if not self.db.dockAnnounce or not atDock then
+  if not self.db.dockAnnounce then
     if panel then stopMoving(); panel:Hide() end
     return
   end
+  local underway = rideRows and underwayRow(rideRows, now)
+  local candidates = underway and { underway } or (atDock and rows or {})
   local count = 0
-  for _, row in ipairs(rows) do
-    if eligible(row) and boatLine(row, now) then
+  for _, row in ipairs(candidates) do
+    if underway or (eligible(row) and boatLine(row, now)) then
       if not panel then buildPanel() end
       count = count + 1
       local b = panel.buttons[count] or makeButton(count)
-      b.routeKey, b.from = row.key, row.from
-      local entry, aligned = self:Builtin(row.route)
+      b.routeKey, b.from, b.underway = row.key, row.from, row == underway
+      local route = underway and self.db.routes[row.key] or row.route
+      local entry, aligned = self:Builtin(route)
       local place
       if entry then
-        local fromA = (row.from == row.route.a) == aligned
+        local fromA = (row.from == route.a) == aligned
         place = entry.places[fromA and 2 or 1]
       end
       self:SetArrivalButtonLabel(b, row.to, place)
